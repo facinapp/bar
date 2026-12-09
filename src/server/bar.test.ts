@@ -5,7 +5,7 @@ import { makeTestDb } from "./test-db.ts";
 import { calcularTaxaServico, defaultSettings } from "./lib/settings.ts";
 import { slugifyTenant, isValidTenantSlug } from "./lib/tenancy.ts";
 import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./lib/owner-crypto.ts";
-import { listarRetorno } from "./lib/retencao.ts";
+import { listarRetorno } from "./lib/clientes.ts";
 import { bindDatabase, run } from "./db.ts";
 
 function setup(envExtra: Record<string, unknown> = {}) {
@@ -113,7 +113,7 @@ test("bar: loja publica pix configurado quando env tem chave e nome", async () =
 });
 
 test("bar: hora de voltar lista cliente sem consumo recente", async () => {
-  const { db } = setup();
+  const { req, db } = setup();
   bindDatabase(db);
   await run(
     `INSERT INTO clientes (tenant_id, name, phone) VALUES ('default', 'Velho Cliente', '(81) 97777-0000')`,
@@ -128,6 +128,9 @@ test("bar: hora de voltar lista cliente sem consumo recente", async () => {
   );
   const lista = await listarRetorno("default", 30, "2026-03-09");
   assert.ok(lista.some((r) => r.cliente_name === "Velho Cliente" && r.dias_sem_visita > 30));
+  const api = await req("/api/owner/clientes/retorno");
+  assert.equal(api.res.status, 200);
+  assert.ok(api.body.lista.some((r: any) => r.cliente_name === "Velho Cliente"));
 });
 
 test("bar: meus-pedidos por telefone e tenant público por slug", async () => {

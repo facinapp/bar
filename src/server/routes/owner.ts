@@ -15,8 +15,10 @@ import {
   abrirComanda, lancarItensComanda, fecharComanda, vendaBalcao, mudarStatusPedido, recalcularComanda,
 } from "../lib/pedidos.ts";
 import { resumoCaixa, fecharCaixa, registrarMovimento, isFormaPagamento, hojeISO } from "../lib/caixa.ts";
+import { listarRetorno } from "../lib/clientes.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
+import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -376,6 +378,23 @@ ownerRoutes.get("/api/owner/clientes", async (c) => {
     [tenant],
   );
   return c.json({ clientes });
+});
+
+ownerRoutes.get("/api/owner/clientes/retorno", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const settings = await getSettings(tenant);
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Bar Piloto";
+  const rows = await listarRetorno(tenant, settings.retorno_dias, hojeISO());
+  const lista = rows.map((r) => {
+    const mensagem = retornoMessage({
+      shopName,
+      clientName: r.cliente_name,
+      diasSemVisita: r.dias_sem_visita,
+    });
+    return { ...r, mensagem, whatsapp_link: waMeLink(r.cliente_phone, mensagem) };
+  });
+  return c.json({ retorno_dias: settings.retorno_dias, lista });
 });
 
 ownerRoutes.get("/api/owner/clientes/:id", async (c) => {

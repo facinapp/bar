@@ -1,6 +1,5 @@
 /**
- * "Hora de voltar" — clientes sem consumo há X dias.
- * Base: última comanda fechada ou pedido entregue.
+ * Clientes do bar — cadastro mínimo e lista "Hora de voltar".
  */
 import { get, query } from "../db.ts";
 
@@ -12,6 +11,7 @@ export interface RetornoRow {
   dias_sem_visita: number;
 }
 
+/** Clientes sem consumo há X dias (comanda fechada ou pedido entregue). */
 export async function listarRetorno(tenant: string, retornoDias: number, hojeISO: string): Promise<RetornoRow[]> {
   const rows = await query<{
     cliente_id: number; cliente_name: string; cliente_phone: string; ultima_visita: string;

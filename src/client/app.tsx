@@ -95,7 +95,7 @@ export function App() {
         const d = await api<{ fila: FilaItem[] }>("GET", "/api/lembretes");
         setFila(d.fila.filter((f) => f.status === "pendente"));
       } else if (view === "retorno") {
-        const d = await api<{ lista: any[] }>("GET", "/api/retencao/retorno");
+        const d = await api<{ lista: any[] }>("GET", "/api/owner/clientes/retorno");
         setClientes(d.lista as any);
       }
     } catch (e) {
