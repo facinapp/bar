@@ -1,0 +1,401 @@
+/**
+ * Pedidos e comandas — criação, status, estoque e fechamento.
+ */
+import { get, query, run } from "../db.ts";
+import { nextPedidoIdentifier, nextComandaIdentifier } from "./identifiers.ts";
+import { baixarEstoque, devolverEstoque } from "./estoque.ts";
+import { calcularTaxaServico, getSettings } from "./settings.ts";
+import { registrarMovimento, isFormaPagamento, type FormaPagamento } from "./caixa.ts";
+import { formatPhoneBR, isValidPhoneBR, arredondarCentavos } from "../../shared/format.ts";
+
+export const PEDIDO_STATUS = ["recebido", "em_preparo", "pronto", "entregue", "cancelado"] as const;
+export type PedidoStatus = (typeof PEDIDO_STATUS)[number];
+
+const TRANSICOES: Record<string, string[]> = {
+  recebido: ["em_preparo", "cancelado"],
+  em_preparo: ["pronto", "cancelado"],
+  pronto: ["entregue", "cancelado"],
+  entregue: [],
+  cancelado: [],
+};
+
+export interface ItemInput {
+  produto_id: number;
+  quantidade: number;
+}
+
+export async function findOrCreateCliente(
+  tenant: string, nome: string, telefone: string,
+): Promise<{ id: number } | { error: string }> {
+  const name = nome.trim();
+  const phone = formatPhoneBR(telefone);
+  if (name.length < 2) return { error: "Informe o nome." };
+  if (!isValidPhoneBR(phone)) return { error: "Telefone com DDD obrigatório." };
+  const existing = await get<{ id: number }>(
+    "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?",
+    [tenant, phone],
+  );
+  if (existing) {
+    await run(
+      "UPDATE clientes SET name = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+      [name, existing.id, tenant],
+    );
+    return { id: existing.id };
+  }
+  const res = await run(
+    "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
+    [tenant, name, phone],
+  );
+  return { id: Number(res.lastInsertRowid) };
+}
+
+async function carregarItensProdutos(
+  tenant: string, itens: ItemInput[],
+): Promise<{ ok: true; linhas: Array<{ produto_id: number; nome: string; quantidade: number; preco_unitario: number; total: number }> } | { ok: false; error: string }> {
+  if (!Array.isArray(itens) || itens.length === 0) return { ok: false, error: "Escolha ao menos um item." };
+  const linhas = [];
+  for (const item of itens) {
+    const produtoId = Number(item.produto_id);
+    const quantidade = Number(item.quantidade);
+    if (!Number.isInteger(produtoId) || produtoId <= 0) return { ok: false, error: "Produto inválido." };
+    if (!Number.isInteger(quantidade) || quantidade <= 0) return { ok: false, error: "Quantidade inválida." };
+    const produto = await get<{ id: number; name: string; price: number; ativo: number }>(
+      "SELECT id, name, price, ativo FROM produtos WHERE id = ? AND tenant_id = ?",
+      [produtoId, tenant],
+    );
+    if (!produto || Number(produto.ativo) !== 1) return { ok: false, error: "Produto não encontrado." };
+    linhas.push({
+      produto_id: produto.id,
+      nome: produto.name,
+      quantidade,
+      preco_unitario: produto.price,
+      total: arredondarCentavos(produto.price * quantidade),
+    });
+  }
+  return { ok: true, linhas };
+}
+
+export async function criarPedidoPublico(opts: {
+  tenant: string;
+  nome: string;
+  telefone: string;
+  itens: ItemInput[];
+  tipo: "mesa" | "retirada";
+  mesa_numero?: number;
+  observacoes?: string;
+}): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number }> {
+  const cliente = await findOrCreateCliente(opts.tenant, opts.nome, opts.telefone);
+  if ("error" in cliente) return { ok: false, error: cliente.error, status: 400 };
+
+  let mesaId = 0;
+  let comandaId = 0;
+  if (opts.tipo === "mesa") {
+    const numero = Number(opts.mesa_numero ?? 0);
+    if (!Number.isInteger(numero) || numero <= 0) return { ok: false, error: "Informe a mesa.", status: 400 };
+    const mesa = await get<{ id: number; status: string }>(
+      "SELECT id, status FROM mesas WHERE tenant_id = ? AND numero = ?",
+      [opts.tenant, numero],
+    );
+    if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 400 };
+    mesaId = mesa.id;
+    let comanda = await get<{ id: number }>(
+      "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
+      [opts.tenant, mesaId],
+    );
+    if (!comanda) {
+      const identifier = await nextComandaIdentifier();
+      const res = await run(
+        `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, status)
+         VALUES (?, ?, ?, ?, 'aberta')`,
+        [opts.tenant, identifier, mesaId, cliente.id],
+      );
+      comandaId = Number(res.lastInsertRowid);
+      await run(
+        "UPDATE mesas SET status = 'ocupada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+        [mesaId, opts.tenant],
+      );
+    } else {
+      comandaId = comanda.id;
+    }
+  }
+
+  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
+  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
+
+  const baixa = await baixarEstoque(
+    opts.tenant,
+    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
+  );
+  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
+
+  const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
+  const identifier = await nextPedidoIdentifier();
+  const res = await run(
+    `INSERT INTO pedidos
+     (tenant_id, identifier, comanda_id, mesa_id, cliente_id, tipo, status, total, observacoes, origem)
+     VALUES (?, ?, ?, ?, ?, ?, 'recebido', ?, ?, 'publico')`,
+    [opts.tenant, identifier, comandaId, mesaId, cliente.id, opts.tipo, total, opts.observacoes ?? ""],
+  );
+  const pedidoId = Number(res.lastInsertRowid);
+  for (const linha of loaded.linhas) {
+    await run(
+      `INSERT INTO pedido_itens (tenant_id, pedido_id, produto_id, nome, quantidade, preco_unitario)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [opts.tenant, pedidoId, linha.produto_id, linha.nome, linha.quantidade, linha.preco_unitario],
+    );
+    if (comandaId > 0) {
+      await run(
+        `INSERT INTO comanda_itens (tenant_id, comanda_id, produto_id, nome, quantidade, preco_unitario)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [opts.tenant, comandaId, linha.produto_id, linha.nome, linha.quantidade, linha.preco_unitario],
+      );
+    }
+  }
+  if (comandaId > 0) await recalcularComanda(opts.tenant, comandaId);
+
+  const pedido = await get<Record<string, unknown>>(
+    "SELECT * FROM pedidos WHERE id = ? AND tenant_id = ?",
+    [pedidoId, opts.tenant],
+  );
+  const itens = await query(
+    "SELECT * FROM pedido_itens WHERE pedido_id = ? AND tenant_id = ?",
+    [pedidoId, opts.tenant],
+  );
+  return { ok: true, pedido: pedido!, itens };
+}
+
+export async function vendaBalcao(opts: {
+  tenant: string;
+  itens: ItemInput[];
+  forma_pagamento: FormaPagamento;
+  atendente_id?: number;
+  cliente_id?: number;
+}): Promise<{ ok: true; pedido: Record<string, unknown> } | { ok: false; error: string; status?: number }> {
+  if (!isFormaPagamento(opts.forma_pagamento)) {
+    return { ok: false, error: "Forma de pagamento inválida.", status: 400 };
+  }
+  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
+  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
+  const baixa = await baixarEstoque(
+    opts.tenant,
+    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
+  );
+  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
+
+  const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
+  const identifier = await nextPedidoIdentifier();
+  const res = await run(
+    `INSERT INTO pedidos
+     (tenant_id, identifier, comanda_id, mesa_id, cliente_id, atendente_id, tipo, status, total, forma_pagamento, origem)
+     VALUES (?, ?, 0, 0, ?, ?, 'balcao', 'entregue', ?, ?, 'balcao')`,
+    [opts.tenant, identifier, opts.cliente_id ?? 0, opts.atendente_id ?? 0, total, opts.forma_pagamento],
+  );
+  const pedidoId = Number(res.lastInsertRowid);
+  for (const linha of loaded.linhas) {
+    await run(
+      `INSERT INTO pedido_itens (tenant_id, pedido_id, produto_id, nome, quantidade, preco_unitario)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [opts.tenant, pedidoId, linha.produto_id, linha.nome, linha.quantidade, linha.preco_unitario],
+    );
+  }
+  await registrarMovimento({
+    tenant: opts.tenant,
+    tipo: "venda",
+    forma_pagamento: opts.forma_pagamento,
+    valor: total,
+    descricao: `Venda balcão ${identifier}`,
+    atendente_id: opts.atendente_id ?? 0,
+    referencia_tipo: "pedido",
+    referencia_id: pedidoId,
+  });
+  const pedido = await get<Record<string, unknown>>(
+    "SELECT * FROM pedidos WHERE id = ? AND tenant_id = ?",
+    [pedidoId, opts.tenant],
+  );
+  return { ok: true, pedido: pedido! };
+}
+
+export async function recalcularComanda(tenant: string, comandaId: number): Promise<void> {
+  const itens = await query<{ quantidade: number; preco_unitario: number }>(
+    "SELECT quantidade, preco_unitario FROM comanda_itens WHERE tenant_id = ? AND comanda_id = ?",
+    [tenant, comandaId],
+  );
+  const subtotal = arredondarCentavos(itens.reduce((s, i) => s + i.quantidade * i.preco_unitario, 0));
+  const settings = await getSettings(tenant);
+  const taxa = calcularTaxaServico(settings, subtotal);
+  const total = arredondarCentavos(subtotal + taxa);
+  await run(
+    `UPDATE comandas SET subtotal = ?, taxa_servico = ?, total = ?, updated_at = datetime('now')
+     WHERE id = ? AND tenant_id = ?`,
+    [subtotal, taxa, total, comandaId, tenant],
+  );
+}
+
+export async function abrirComanda(opts: {
+  tenant: string;
+  mesa_id: number;
+  cliente_id?: number;
+  atendente_id?: number;
+}): Promise<{ ok: true; comanda: Record<string, unknown> } | { ok: false; error: string; status?: number }> {
+  const mesa = await get<{ id: number; status: string }>(
+    "SELECT id, status FROM mesas WHERE id = ? AND tenant_id = ?",
+    [opts.mesa_id, opts.tenant],
+  );
+  if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 404 };
+  const aberta = await get<{ id: number }>(
+    "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
+    [opts.tenant, opts.mesa_id],
+  );
+  if (aberta) return { ok: false, error: "Já existe comanda aberta nesta mesa.", status: 409 };
+  const identifier = await nextComandaIdentifier();
+  const res = await run(
+    `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, atendente_id, status)
+     VALUES (?, ?, ?, ?, ?, 'aberta')`,
+    [opts.tenant, identifier, opts.mesa_id, opts.cliente_id ?? 0, opts.atendente_id ?? 0],
+  );
+  await run(
+    "UPDATE mesas SET status = 'ocupada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [opts.mesa_id, opts.tenant],
+  );
+  const comanda = await get<Record<string, unknown>>(
+    "SELECT * FROM comandas WHERE id = ? AND tenant_id = ?",
+    [Number(res.lastInsertRowid), opts.tenant],
+  );
+  return { ok: true, comanda: comanda! };
+}
+
+export async function lancarItensComanda(opts: {
+  tenant: string;
+  comanda_id: number;
+  itens: ItemInput[];
+}): Promise<{ ok: true; comanda: Record<string, unknown> } | { ok: false; error: string; status?: number }> {
+  const comanda = await get<{ id: number; status: string; mesa_id: number }>(
+    "SELECT id, status, mesa_id FROM comandas WHERE id = ? AND tenant_id = ?",
+    [opts.comanda_id, opts.tenant],
+  );
+  if (!comanda) return { ok: false, error: "Comanda não encontrada.", status: 404 };
+  if (comanda.status !== "aberta") return { ok: false, error: "Comanda já fechada.", status: 400 };
+
+  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
+  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
+  const baixa = await baixarEstoque(
+    opts.tenant,
+    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
+  );
+  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
+
+  const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
+  const identifier = await nextPedidoIdentifier();
+  const res = await run(
+    `INSERT INTO pedidos
+     (tenant_id, identifier, comanda_id, mesa_id, tipo, status, total, origem)
+     VALUES (?, ?, ?, ?, 'mesa', 'recebido', ?, 'painel')`,
+    [opts.tenant, identifier, comanda.id, comanda.mesa_id, total],
+  );
+  const pedidoId = Number(res.lastInsertRowid);
+  for (const linha of loaded.linhas) {
+    await run(
+      `INSERT INTO pedido_itens (tenant_id, pedido_id, produto_id, nome, quantidade, preco_unitario)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [opts.tenant, pedidoId, linha.produto_id, linha.nome, linha.quantidade, linha.preco_unitario],
+    );
+    await run(
+      `INSERT INTO comanda_itens (tenant_id, comanda_id, produto_id, nome, quantidade, preco_unitario)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [opts.tenant, comanda.id, linha.produto_id, linha.nome, linha.quantidade, linha.preco_unitario],
+    );
+  }
+  await recalcularComanda(opts.tenant, comanda.id);
+  const updated = await get<Record<string, unknown>>(
+    "SELECT * FROM comandas WHERE id = ? AND tenant_id = ?",
+    [comanda.id, opts.tenant],
+  );
+  return { ok: true, comanda: updated! };
+}
+
+export async function fecharComanda(opts: {
+  tenant: string;
+  comanda_id: number;
+  forma_pagamento: FormaPagamento;
+  pix_confirmado?: boolean;
+}): Promise<{ ok: true; comanda: Record<string, unknown>; pix_payload?: string } | { ok: false; error: string; status?: number }> {
+  if (!isFormaPagamento(opts.forma_pagamento)) {
+    return { ok: false, error: "Forma de pagamento inválida.", status: 400 };
+  }
+  const comanda = await get<{
+    id: number; status: string; mesa_id: number; total: number; identifier: string; atendente_id: number;
+  }>(
+    "SELECT id, status, mesa_id, total, identifier, atendente_id FROM comandas WHERE id = ? AND tenant_id = ?",
+    [opts.comanda_id, opts.tenant],
+  );
+  if (!comanda) return { ok: false, error: "Comanda não encontrada.", status: 404 };
+  if (comanda.status !== "aberta") return { ok: false, error: "Comanda já fechada.", status: 400 };
+
+  await recalcularComanda(opts.tenant, comanda.id);
+  const atual = await get<{ total: number }>(
+    "SELECT total FROM comandas WHERE id = ? AND tenant_id = ?",
+    [comanda.id, opts.tenant],
+  );
+  const total = atual?.total ?? comanda.total;
+
+  if (opts.forma_pagamento === "pix" && !opts.pix_confirmado) {
+    return { ok: false, error: "Confirme o recebimento do Pix para fechar a conta.", status: 400 };
+  }
+
+  await run(
+    `UPDATE comandas SET status = 'fechada', forma_pagamento = ?, pix_confirmado = ?,
+     closed_at = datetime('now'), updated_at = datetime('now')
+     WHERE id = ? AND tenant_id = ?`,
+    [opts.forma_pagamento, opts.forma_pagamento === "pix" ? 1 : 0, comanda.id, opts.tenant],
+  );
+  await run(
+    "UPDATE mesas SET status = 'livre', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [comanda.mesa_id, opts.tenant],
+  );
+  await registrarMovimento({
+    tenant: opts.tenant,
+    tipo: "venda",
+    forma_pagamento: opts.forma_pagamento,
+    valor: total,
+    descricao: `Fechamento ${comanda.identifier}`,
+    atendente_id: comanda.atendente_id,
+    referencia_tipo: "comanda",
+    referencia_id: comanda.id,
+  });
+  const closed = await get<Record<string, unknown>>(
+    "SELECT * FROM comandas WHERE id = ? AND tenant_id = ?",
+    [comanda.id, opts.tenant],
+  );
+  return { ok: true, comanda: closed! };
+}
+
+export async function mudarStatusPedido(
+  tenant: string, pedidoId: number, status: string,
+): Promise<{ ok: true } | { ok: false; error: string; status?: number }> {
+  if (!PEDIDO_STATUS.includes(status as PedidoStatus)) {
+    return { ok: false, error: "Status inválido.", status: 400 };
+  }
+  const pedido = await get<{ id: number; status: string }>(
+    "SELECT id, status FROM pedidos WHERE id = ? AND tenant_id = ?",
+    [pedidoId, tenant],
+  );
+  if (!pedido) return { ok: false, error: "Pedido não encontrado.", status: 404 };
+  const permitidos = TRANSICOES[pedido.status] ?? [];
+  if (!permitidos.includes(status)) {
+    return { ok: false, error: `Não é possível mudar de ${pedido.status} para ${status}.`, status: 400 };
+  }
+  if (status === "cancelado") {
+    const itens = await query<{ produto_id: number; quantidade: number }>(
+      "SELECT produto_id, quantidade FROM pedido_itens WHERE pedido_id = ? AND tenant_id = ?",
+      [pedidoId, tenant],
+    );
+    await devolverEstoque(tenant, itens);
+    const { cancelarFilaPendente } = await import("./lembretes.ts");
+    await cancelarFilaPendente(tenant, pedidoId);
+  }
+  await run(
+    "UPDATE pedidos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [status, pedidoId, tenant],
+  );
+  return { ok: true };
+}
