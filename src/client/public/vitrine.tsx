@@ -1,7 +1,7 @@
 /** Página pública por empresa: /p/<slug> */
 import { useEffect, useState } from "preact/hooks";
 import { Cardapio } from "./cardapio";
-import { api } from "../api";
+import { api, mensagemErro } from "../api";
 
 export function Vitrine() {
   const slug = window.location.pathname.split("/")[2] || "";
@@ -12,7 +12,7 @@ export function Vitrine() {
     if (!slug) { setErro("Link inválido."); return; }
     api<{ tenant: string }>("GET", `/api/public/tenant/${slug}`)
       .then(() => setOk(true))
-      .catch((e) => setErro(e.message));
+      .catch((e) => setErro(mensagemErro(e)));
   }, [slug]);
 
   if (erro) {

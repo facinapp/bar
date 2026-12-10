@@ -1,18 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { makeClient } from "./test-client.ts";
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never, FACIN_SHOP_NAME: "Bar Piloto", ...envExtra };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { app, env, req };
+  return makeClient(envExtra);
 }
 
 const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -23,7 +14,7 @@ const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
 });
 
 test("API: seed do piloto carrega cardápio, mesas e atendentes", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const cardapio = await req("/api/public/cardapio");
   assert.equal(cardapio.res.status, 200);
   assert.equal(cardapio.body.categorias.length, 4);
@@ -42,7 +33,7 @@ test("API: seed do piloto carrega cardápio, mesas e atendentes", async () => {
 });
 
 test("API: pedido público por mesa cria PED-N, abre comanda e baixa estoque", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const antes = await req("/api/public/cardapio");
   const stockAntes = antes.body.produtos.find((p: any) => p.id === 1).stock;
   const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
@@ -62,7 +53,7 @@ test("API: pedido público por mesa cria PED-N, abre comanda e baixa estoque", a
 });
 
 test("API: pedido rejeita telefone sem DDD e mesa inexistente", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const noDdd = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ telefone: "99999-8888" }),
   });
@@ -78,7 +69,7 @@ test("API: pedido rejeita telefone sem DDD e mesa inexistente", async () => {
 });
 
 test("API: comanda abre, lança itens e fecha com pagamento", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const mesas = await req("/api/owner/mesas");
   const mesa = mesas.body.mesas.find((m: any) => m.numero === 1);
   const aberta = await req("/api/owner/comandas", {
@@ -102,7 +93,7 @@ test("API: comanda abre, lança itens e fecha com pagamento", async () => {
 });
 
 test("API: venda no balcão fecha na hora e entra no caixa", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const venda = await req("/api/owner/vendas/balcao", {
     method: "POST",
     body: JSON.stringify({
@@ -121,7 +112,7 @@ test("API: venda no balcão fecha na hora e entra no caixa", async () => {
 });
 
 test("API: estoque nunca fica negativo; cancelamento devolve", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const cardapio = await req("/api/public/cardapio");
   const agua = cardapio.body.produtos.find((p: any) => p.name === "Água");
   const demais = await req("/api/owner/vendas/balcao", {
@@ -149,24 +140,34 @@ test("API: estoque nunca fica negativo; cancelamento devolve", async () => {
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req } = setup();
+  const { req, call } = await setup();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   assert.equal(created.res.status, 201);
   const mine = await req("/api/owner/pedidos");
   assert.ok(mine.body.pedidos.length >= 1);
-  const other = await req("/api/owner/pedidos", undefined, { "x-facin-tenant": "outro-bar" });
+  const conta = await call("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({ email: "outro@bar.com", senha: "senha123", nome_bar: "Outro Bar" }),
+  });
+  assert.equal(conta.res.status, 201);
+  const outro = {
+    authorization: `Bearer ${conta.body.token}`,
+    "x-facin-tenant": conta.body.tenant as string,
+  };
+  const other = await call("/api/owner/pedidos", undefined, outro);
+  assert.equal(other.res.status, 200);
   assert.equal(other.body.pedidos.length, 0);
-  const prod = await req("/api/owner/produtos", {
+  const prod = await call("/api/owner/produtos", {
     method: "POST",
     body: JSON.stringify({ name: "Produto outro", price: 9, stock: 5 }),
-  }, { "x-facin-tenant": "outro-bar" });
+  }, outro);
   assert.equal(prod.res.status, 201);
   const mineCard = await req("/api/public/cardapio");
   assert.ok(!mineCard.body.produtos.some((p: any) => p.name === "Produto outro"));
 });
 
 test("API: transições de status do pedido", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const created = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ tipo: "retirada" }),
   });
@@ -189,7 +190,7 @@ test("API: transições de status do pedido", async () => {
 });
 
 test("API: taxa de serviço opcional no fechamento", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   await req("/api/settings", {
     method: "PUT",
     body: JSON.stringify({ taxa_servico_ativa: true, taxa_servico_percent: 10 }),
@@ -214,12 +215,13 @@ test("API: taxa de serviço opcional no fechamento", async () => {
 });
 
 test("API: health e privacidade", async () => {
-  const { req, app, env } = setup();
+  const { req, app, env } = await setup();
   const health = await req("/api/health");
   assert.equal(health.body.app, "facin-bar");
   const priv = await app.request("/privacidade", {}, env);
   assert.equal(priv.status, 200);
   const html = await priv.text();
-  assert.ok(html.includes("bar.facin.app é a plataforma de vendas e comandas"));
+  assert.ok(html.includes("cardápio, as mesas e as comandas"));
+  assert.equal(html.includes("plataforma"), false);
   assert.ok(html.includes("facin.app"));
 });

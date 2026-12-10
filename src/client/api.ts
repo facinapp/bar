@@ -1,7 +1,31 @@
-/** Cliente HTTP mínimo do facin-bar (fetch + JSON). */
+/** Cliente HTTP do facin-bar (fetch + JSON). Mensagens de erro saem em português. */
 
 const TOKEN_KEY = "facin_token";
 const TENANT_KEY = "facin_tenant";
+
+const INGLES =
+  /^(failed to fetch|networkerror|load failed|network request failed|unauthorized|forbidden|not found|internal server error|bad request|erro \d+)$/i;
+
+/** Traduz falha de rede e status cru. Mensagem já em português passa direto. */
+export function mensagemErro(err: unknown): string {
+  const raw = typeof err === "string"
+    ? err
+    : err instanceof Error
+      ? err.message
+      : "";
+  const texto = raw.trim();
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(texto)) {
+    return "Sem conexão. Tente de novo.";
+  }
+  if (!texto || INGLES.test(texto)) return "Não consegui concluir agora. Tente de novo.";
+  return texto;
+}
+
+let onUnauthorized: () => void = () => {};
+
+export function setUnauthorizedHandler(fn: () => void): void {
+  onUnauthorized = fn;
+}
 
 export function getToken(): string | null {
   try {
@@ -40,7 +64,19 @@ export async function api<T>(method: string, path: string, body?: unknown, tenan
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    const server = (data as { error?: string }).error;
+    const semSessao = res.status === 401
+      && !!token
+      && !path.startsWith("/api/auth/login")
+      && !path.startsWith("/api/auth/cadastro")
+      && !path.startsWith("/api/auth/recuperar")
+      && !path.startsWith("/api/owner/login")
+      && !path.startsWith("/api/owner/setup");
+    if (semSessao) {
+      setToken(null);
+      onUnauthorized();
+    }
+    throw new Error(mensagemErro(server || `Erro ${res.status}`));
   }
   return data as T;
 }
@@ -52,6 +88,7 @@ export interface Produto {
   description: string;
   price: number;
   stock: number;
+  estoque_min?: number;
   ativo?: number;
   categoria_nome?: string;
 }
@@ -113,4 +150,73 @@ export interface FilaItem {
   mensagem: string;
   status: string;
   whatsapp_link: string;
+}
+
+export interface Loja {
+  nome: string;
+  whatsapp?: string;
+  endereco?: string;
+  horario?: string;
+  horarios?: string;
+}
+
+export interface Settings {
+  nome: string;
+  whatsapp: string;
+  endereco: string;
+  taxa_servico_ativa: boolean;
+  taxa_servico_percent: number;
+  retorno_dias: number;
+  estoque_alerta: number;
+}
+
+export interface Resumo {
+  hoje: string;
+  pedidos_abertos: number;
+  comandas_abertas: number;
+  caixa_saldo: number;
+  caixa_por_forma?: { pix?: number; dinheiro?: number; cartao?: number };
+  estoque_baixo?: Array<{ id: number; name: string; stock: number }>;
+  shopName?: string;
+}
+
+export interface LinhaItem {
+  id: number;
+  nome: string;
+  quantidade: number;
+  preco_unitario: number;
+}
+
+export interface Atendente {
+  id: number;
+  name: string;
+  ativo?: number;
+}
+
+export interface CaixaDia {
+  data: string;
+  status: string;
+  saldo: number;
+  total_entradas: number;
+  total_saidas: number;
+  por_forma: { pix: number; dinheiro: number; cartao: number };
+  movimentos?: Array<{ id: number; tipo: string; forma_pagamento: string; valor: number; descricao: string }>;
+  por_atendente?: Array<{ id: number; name: string; total: number }>;
+}
+
+export interface RetornoItem {
+  cliente_id: number;
+  cliente_name: string;
+  cliente_phone?: string;
+  dias_sem_visita: number;
+  whatsapp_link?: string;
+  mensagem?: string;
+}
+
+export interface Aviso {
+  id: number;
+  titulo: string;
+  mensagem: string;
+  envios?: number;
+  enviados?: number;
 }

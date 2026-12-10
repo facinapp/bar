@@ -9,7 +9,7 @@ import "./styles.css";
 //   /          landing do bar
 //   /pedir     pedido público em 3 passos (tenant default / piloto)
 //   /p/<slug>  página pública de um bar (um link por empresa)
-//   /painel*   painel do dono (PIN na primeira entrada; modo piloto aberto)
+//   /painel*   painel do dono (conta ou PIN; sem credencial a API responde 401)
 const path = window.location.pathname;
 if (path.startsWith("/pedir")) {
   render(<Cardapio />, document.getElementById("app")!);

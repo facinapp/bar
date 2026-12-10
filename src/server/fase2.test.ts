@@ -1,31 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { makeClient } from "./test-client.ts";
 
-function setup() {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { req };
+function setup(opts?: { anon?: boolean }) {
+  return makeClient({}, opts);
 }
 
-test("fase2: status sem PIN diz que não há PIN; painel aberto", async () => {
-  const { req } = setup();
+test("fase2: status sem PIN diz que não há PIN; rota de dono sem credencial é 401", async () => {
+  const { req } = await setup({ anon: true });
   const status = await req("/api/owner/status");
   assert.equal(status.res.status, 200);
   assert.equal(status.body.hasPin, false);
   const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
+  assert.equal(resumo.res.status, 401);
 });
 
 test("fase2: criar PIN, segundo setup dá 409, login errado dá 401", async () => {
-  const { req } = setup();
+  const { req } = await setup({ anon: true });
   const bad = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "12" }) });
   assert.equal(bad.res.status, 400);
   const created = await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
@@ -41,7 +32,7 @@ test("fase2: criar PIN, segundo setup dá 409, login errado dá 401", async () =
 });
 
 test("fase2: com PIN criado, rotas do dono sem token são 401; com token, 200", async () => {
-  const { req } = setup();
+  const { req } = await setup({ anon: true });
   await req("/api/owner/setup", { method: "POST", body: JSON.stringify({ pin: "1234" }) });
   const semToken = await req("/api/owner/resumo");
   assert.equal(semToken.res.status, 401);
@@ -62,7 +53,7 @@ test("fase2: com PIN criado, rotas do dono sem token são 401; com token, 200", 
 });
 
 test("fase2: configurações do bar — ler, salvar, taxa de serviço", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const get = await req("/api/settings");
   assert.equal(get.res.status, 200);
   assert.equal(get.body.taxa_servico_ativa, false);

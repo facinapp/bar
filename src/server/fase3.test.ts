@@ -1,18 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { makeClient } from "./test-client.ts";
 
 function setup() {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { req };
+  return makeClient();
 }
 
 async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: string, senha: string, nomeBar: string) {
@@ -27,7 +18,7 @@ async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: str
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
 
 test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-mail e senha", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const { token, tenant } = await loginAs(req, "dono@barcentro.com", "senha123", "Bar do Centro");
   assert.equal(tenant, "bar-do-centro");
   const cardapio = await req(`/api/public/cardapio?tenant=${tenant}`, undefined, auth(token));
@@ -55,7 +46,7 @@ test("fase3: cadastro cria tenant com seed próprio e slug único; login por e-m
 });
 
 test("fase3: trocar o slug move o tenant sem perder os pedidos", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const { token, tenant } = await loginAs(req, "dono@barcentro.com", "senha123", "Bar do Centro");
   const cardapio = await req(`/api/public/cardapio?tenant=${tenant}`);
   const produtoId = cardapio.body.produtos[0].id as number;
@@ -95,7 +86,7 @@ test("fase3: trocar o slug move o tenant sem perder os pedidos", async () => {
 });
 
 test("fase3: caixa registra entrada/saída e fecha o dia", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   await req("/api/owner/caixa/movimentos", {
     method: "POST",
     body: JSON.stringify({ tipo: "entrada", forma_pagamento: "dinheiro", valor: 50, descricao: "Troco inicial" }),

@@ -1,19 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { makeClient } from "./test-client.ts";
 import { confirmacaoPedidoMessage, retornoMessage, renderMensagem, waMeLink } from "../shared/mensagens.ts";
 
 function setup() {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never, FACIN_SHOP_NAME: "Bar Piloto" };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { req };
+  return makeClient();
 }
 
 test("mensagens: confirmação e retorno em PT-BR; wa.me com DDI", () => {
@@ -34,7 +25,7 @@ test("mensagens: confirmação e retorno em PT-BR; wa.me com DDI", () => {
 });
 
 test("mensagens: pedido público gera fila; opt-out não gera", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const pedido = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
@@ -68,7 +59,7 @@ test("mensagens: pedido público gera fila; opt-out não gera", async () => {
 });
 
 test("mensagens: mensagem manual com {nome} e lista de envios", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const created = await req("/api/mensagens", {
     method: "POST",
     body: JSON.stringify({ titulo: "Promoção", mensagem: "Oi, {nome}! Hoje tem porção em dobro." }),

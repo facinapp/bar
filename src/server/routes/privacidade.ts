@@ -36,7 +36,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>bar.facin.app é a plataforma de vendas e comandas para bares e restaurantes.</p>
+  <p>bar.facin.app guarda o cardápio, as mesas e as comandas do bar no celular.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>
