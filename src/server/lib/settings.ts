@@ -29,6 +29,15 @@ export function defaultSettings(): Settings {
   };
 }
 
+/** Nome gravado no tenant, usado quando configuracoes.nome ainda está vazio. */
+async function nomeDoTenant(tenant: string): Promise<string> {
+  const row = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  return (row?.nome ?? "").trim();
+}
+
 export async function getSettings(tenant: string): Promise<Settings> {
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
@@ -38,10 +47,12 @@ export async function getSettings(tenant: string): Promise<Settings> {
     "SELECT nome, whatsapp, endereco, taxa_servico_ativa, taxa_servico_percent, retorno_dias, estoque_alerta FROM configuracoes WHERE tenant_id = ?",
     [tenant],
   ).catch(() => null);
-  if (!row) return defaultSettings();
+  const herdado = await nomeDoTenant(tenant);
+  if (!row) return { ...defaultSettings(), nome: herdado };
   const base = defaultSettings();
+  const nomeSalvo = (row.nome ?? "").trim();
   return {
-    nome: row.nome ?? "",
+    nome: nomeSalvo || herdado,
     whatsapp: row.whatsapp ?? "",
     endereco: row.endereco ?? "",
     taxa_servico_ativa: Number(row.taxa_servico_ativa) === 1,

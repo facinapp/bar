@@ -1,0 +1,129 @@
+/**
+ * Passe de produção: com o Access configurado, o token da conta e a
+ * sessão por PIN autorizam as rotas do dono sem o header do Access.
+ * Sem credencial, 401. Token de outro tenant, 401.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { makeClient } from "./test-client.ts";
+
+const ACCESS = {
+  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
+  CF_ACCESS_AUD: "aud-de-teste-nao-altera-o-wrangler",
+};
+
+function dono(token: string, tenant: string) {
+  return { authorization: `Bearer ${token}`, "x-facin-tenant": tenant };
+}
+
+test("producao: token de conta abre rota de dono sem header do Access", async () => {
+  const { call } = await makeClient(ACCESS, { anon: true });
+  const cad = await call("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({ email: "dona@bar.com", senha: "senha123", nome_bar: "Bar da Dona" }),
+  });
+  assert.equal(cad.res.status, 201);
+  const token = cad.body.token as string;
+  const tenant = cad.body.tenant as string;
+  const resumo = await call("/api/owner/resumo", undefined, dono(token, tenant));
+  assert.equal(resumo.res.status, 200, JSON.stringify(resumo.body));
+  const sem = await call("/api/owner/resumo", undefined, { "x-facin-tenant": tenant });
+  assert.equal(sem.res.status, 401);
+
+  const outro = await call("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({ email: "outro@bar.com", senha: "senha123", nome_bar: "Outro Bar" }),
+  });
+  assert.equal(outro.res.status, 201);
+  const cruzado = await call("/api/owner/resumo", undefined, dono(token, outro.body.tenant as string));
+  assert.ok(cruzado.res.status === 401 || cruzado.res.status === 403);
+
+  const pinSetup = await call("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin: "4321" }),
+  }, { "x-facin-tenant": tenant });
+  assert.equal(pinSetup.res.status, 200, JSON.stringify(pinSetup.body));
+  const pinLogin = await call("/api/owner/login", {
+    method: "POST",
+    body: JSON.stringify({ pin: "4321" }),
+  }, { "x-facin-tenant": tenant });
+  assert.equal(pinLogin.res.status, 200);
+  const porPin = await call("/api/owner/resumo", undefined, dono(pinLogin.body.token as string, tenant));
+  assert.equal(porPin.res.status, 200);
+  const me = await call("/api/owner/me", undefined, dono(pinLogin.body.token as string, tenant));
+  assert.equal(me.body.iss, "pin");
+  assert.equal(me.body.tenant, tenant);
+});
+
+test("producao: sem Access e sem token, rota de dono continua 401", async () => {
+  const { call } = await makeClient({}, { anon: true });
+  const resumo = await call("/api/owner/resumo");
+  assert.equal(resumo.res.status, 401);
+  const ajustes = await call("/api/settings");
+  assert.equal(ajustes.res.status, 401);
+});
+
+test("producao: nome vazio de ajustes nasce de tenants.nome e grava em configuracoes", async () => {
+  const { call, db } = await makeClient({}, { anon: true });
+  const cad = await call("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({ email: "nome@bar.com", senha: "senha123", nome_bar: "Boteco da Praia" }),
+  });
+  assert.equal(cad.res.status, 201);
+  const tenant = cad.body.tenant as string;
+  const headers = dono(cad.body.token as string, tenant);
+  const vazio = await db.get<{ nome: string }>(
+    "SELECT nome FROM configuracoes WHERE tenant_id = ?",
+    [tenant],
+  );
+  assert.equal((vazio?.nome ?? "").trim(), "");
+  const settings = await call("/api/settings", undefined, headers);
+  assert.equal(settings.res.status, 200);
+  assert.equal(settings.body.nome, "Boteco da Praia");
+  const put = await call("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ nome: "Boteco Novo" }),
+  }, headers);
+  assert.equal(put.res.status, 200);
+  assert.equal(put.body.settings.nome, "Boteco Novo");
+  const gravado = await db.get<{ nome: string }>(
+    "SELECT nome FROM configuracoes WHERE tenant_id = ?",
+    [tenant],
+  );
+  assert.equal(gravado?.nome, "Boteco Novo");
+  await db.run("UPDATE tenants SET nome = ? WHERE tenant_id = ?", ["Nome Antigo", tenant]);
+  const deNovo = await call("/api/settings", undefined, headers);
+  assert.equal(deNovo.body.nome, "Boteco Novo");
+});
+
+test("producao: recuperar senha com e-mail e PIN", async () => {
+  const { call } = await makeClient({}, { anon: true });
+  const cad = await call("/api/auth/cadastro", {
+    method: "POST",
+    body: JSON.stringify({ email: "recuperar@bar.com", senha: "senha123", nome_bar: "Bar da Recuperação" }),
+  });
+  const tenant = cad.body.tenant as string;
+  const pin = await call("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin: "2468" }),
+  }, { "x-facin-tenant": tenant });
+  assert.equal(pin.res.status, 200);
+  const ruim = await call("/api/auth/recuperar", {
+    method: "POST",
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "0000", senha: "nova123" }),
+  });
+  assert.equal(ruim.res.status, 401);
+  const ok = await call("/api/auth/recuperar", {
+    method: "POST",
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "2468", senha: "nova123" }),
+  });
+  assert.equal(ok.res.status, 200);
+  assert.equal(ok.body.tenant, tenant);
+  const login = await call("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email: "recuperar@bar.com", senha: "nova123" }),
+  });
+  assert.equal(login.res.status, 200);
+  const resumo = await call("/api/owner/resumo", undefined, dono(login.body.token as string, tenant));
+  assert.equal(resumo.res.status, 200);
+});

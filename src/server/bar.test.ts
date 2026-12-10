@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createApp } from "./index.ts";
-import { makeTestDb } from "./test-db.ts";
+import { makeClient } from "./test-client.ts";
 import { calcularTaxaServico, defaultSettings } from "./lib/settings.ts";
 import { slugifyTenant, isValidTenantSlug } from "./lib/tenancy.ts";
 import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./lib/owner-crypto.ts";
@@ -9,15 +8,7 @@ import { listarRetorno } from "./lib/clientes.ts";
 import { bindDatabase, run } from "./db.ts";
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
-  const app = createApp();
-  const env = { DB: db as never, FACIN_SHOP_NAME: "Bar Piloto", ...envExtra };
-  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
-    const body = await res.json().catch(() => ({}));
-    return { res, body: body as Record<string, any> };
-  };
-  return { req, db };
+  return makeClient(envExtra);
 }
 
 test("bar: taxa de serviço desligada por padrão e cálculo percentual", () => {
@@ -50,7 +41,7 @@ test("bar: PIN hash e token HMAC do dono", async () => {
 });
 
 test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const a = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
@@ -75,7 +66,7 @@ test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
 });
 
 test("bar: fechamento Pix exige confirmação manual", async () => {
-  const { req } = setup({
+  const { req } = await setup({
     FACIN_PIX_CHAVE: "dono@bar.com",
     FACIN_PIX_NOME: "Bar Piloto",
     FACIN_PIX_CIDADE: "Recife",
@@ -104,7 +95,7 @@ test("bar: fechamento Pix exige confirmação manual", async () => {
 });
 
 test("bar: loja publica pix configurado quando env tem chave e nome", async () => {
-  const { req } = setup({
+  const { req } = await setup({
     FACIN_PIX_CHAVE: "chave-piloto",
     FACIN_PIX_NOME: "Bar Piloto",
   });
@@ -113,7 +104,7 @@ test("bar: loja publica pix configurado quando env tem chave e nome", async () =
 });
 
 test("bar: hora de voltar lista cliente sem consumo recente", async () => {
-  const { req, db } = setup();
+  const { req, db } = await setup();
   bindDatabase(db);
   await run(
     `INSERT INTO clientes (tenant_id, name, phone) VALUES ('default', 'Velho Cliente', '(81) 97777-0000')`,
@@ -134,7 +125,7 @@ test("bar: hora de voltar lista cliente sem consumo recente", async () => {
 });
 
 test("bar: meus-pedidos por telefone e tenant público por slug", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({

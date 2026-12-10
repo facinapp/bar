@@ -1,7 +1,8 @@
 /** Pedido público em 3 passos: cardápio, mesa/retirada, confirmação. */
 import { useEffect, useState } from "preact/hooks";
-import { api, type Produto, type Categoria, type Mesa } from "../api";
+import { api, mensagemErro, type Produto, type Categoria, type Mesa, type Loja } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
+import { LojaBloco } from "./loja-bloco";
 
 type Cart = Record<number, number>;
 
@@ -13,7 +14,8 @@ function tenantFromPath(): string | undefined {
 export function Cardapio(props: { slug?: string } = {}) {
   const tenant = props.slug || tenantFromPath();
   const [passo, setPasso] = useState(1);
-  const [nomeLoja, setNomeLoja] = useState("Bar Piloto");
+  const [loja, setLoja] = useState<Loja | null>(null);
+  const [nomeLoja, setNomeLoja] = useState("");
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [mesas, setMesas] = useState<Mesa[]>([]);
@@ -31,11 +33,11 @@ export function Cardapio(props: { slug?: string } = {}) {
     tenant ? `${path}${path.includes("?") ? "&" : "?"}tenant=${encodeURIComponent(tenant)}` : path;
 
   useEffect(() => {
-    api<{ nome: string }>("GET", withTenant("/api/public/loja"), undefined, tenant)
-      .then((d) => setNomeLoja(d.nome || "Bar Piloto")).catch(() => {});
+    api<Loja>("GET", withTenant("/api/public/loja"), undefined, tenant)
+      .then((d) => { setLoja(d); setNomeLoja(d.nome || ""); }).catch(() => {});
     api<{ produtos: Produto[]; categorias: Categoria[] }>("GET", withTenant("/api/public/cardapio"), undefined, tenant)
       .then((d) => { setProdutos(d.produtos); setCategorias(d.categorias); })
-      .catch((e) => setErro(e.message));
+      .catch((e) => setErro(mensagemErro(e)));
     api<{ mesas: Mesa[] }>("GET", withTenant("/api/public/mesas"), undefined, tenant)
       .then((d) => setMesas(d.mesas)).catch(() => {});
   }, []);
@@ -90,7 +92,7 @@ export function Cardapio(props: { slug?: string } = {}) {
       setOk({ identifier: res.identifier, total: res.total });
       setPasso(4);
     } catch (e) {
-      setErro((e as Error).message);
+      setErro(mensagemErro(e));
     } finally {
       setEnviando(false);
     }
@@ -114,8 +116,7 @@ export function Cardapio(props: { slug?: string } = {}) {
 
   return (
     <div class="shell">
-      <p style={{ margin: 0, fontWeight: 700, color: "#12663D" }}>facin.app</p>
-      <h1 class="title" style={{ margin: "12px 0 4px" }}>{nomeLoja}</h1>
+      <LojaBloco loja={loja ?? (nomeLoja ? { nome: nomeLoja } : null)} />
       <p class="caption">Passo {passo} de 3</p>
       {erro && <p style={{ color: "#8B1D1D", marginTop: 12 }}>{erro}</p>}
 
