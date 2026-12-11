@@ -9,6 +9,12 @@ export function useResource<T>(path: string) {
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
+    if (!path) {
+      setLoading(false);
+      setErro("");
+      setData(null);
+      return;
+    }
     let live = true;
     setLoading(true);
     setErro("");

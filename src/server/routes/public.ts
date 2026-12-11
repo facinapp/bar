@@ -10,6 +10,7 @@ import { criarPedidoPublico } from "../lib/pedidos.ts";
 import { gerarFilaParaPedido, carregarPedidoFila } from "../lib/lembretes.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
+import { lerPlano } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
@@ -32,11 +33,13 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const tenantRow = await get<{ nome: string; whatsapp: string }>(
     "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?", [tenant],
   ).catch(() => null);
+  const plano = await lerPlano(tenant);
   return c.json({
     tenant,
     nome: settings.nome || tenantRow?.nome || shopName,
     whatsapp: settings.whatsapp || tenantRow?.whatsapp || (c.env?.FACIN_WHATSAPP as string) || "",
     endereco: settings.endereco,
+    marca: plano.marca,
     taxa_servico_ativa: settings.taxa_servico_ativa,
     taxa_servico_percent: settings.taxa_servico_percent,
     pix: {

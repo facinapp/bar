@@ -402,3 +402,42 @@ html, body {
 
 button, a.btn-primary, a.btn-secondary { -webkit-tap-highlight-color: transparent; }
 a.btn-primary, a.btn-secondary { box-sizing: border-box; }
+
+.marca-facin {
+  margin: 28px 0 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+.plano-faixa {
+  width: 100%;
+  margin: 0 0 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border-hairline);
+  background: var(--color-tint);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: 64px;
+}
+.plano-faixa.plano-carencia,
+.plano-card.plano-carencia { background: var(--color-warn-bg); border-color: var(--color-warn-border); }
+.plano-faixa.plano-bloqueado,
+.plano-card.plano-bloqueado { background: var(--color-error-bg); border-color: var(--color-error-border); }
+.plano-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--color-elevated);
+  border: 1px solid var(--color-border-hairline);
+}
+.plano-teto { font-size: 16px; font-weight: 600; color: var(--color-text-secondary); }
+.plano-trilha {
+  height: 8px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  overflow: hidden;
+}
+.plano-barra { height: 100%; background: var(--color-brand); border-radius: 999px; }

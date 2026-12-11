@@ -23,6 +23,8 @@ export type Screen =
   | { id: "aviso-novo" }
   | { id: "voltar" }
   | { id: "equipe" }
+  | { id: "plano" }
+  | { id: "noites" }
   | { id: "ajustes" };
 
 export function screenKey(screen: Screen): string {

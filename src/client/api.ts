@@ -158,6 +158,29 @@ export interface Loja {
   endereco?: string;
   horario?: string;
   horarios?: string;
+  marca?: boolean;
+}
+
+export interface PlanoResumo {
+  plano: "gratis" | "pago";
+  mes: string;
+  fechamentos: number;
+  teto: number | null;
+  faltam: number | null;
+  estado: "livre" | "carencia" | "bloqueado" | "pago";
+  pode_criar: boolean;
+  carencia_ate: string;
+  horas_restantes: number;
+  marca: boolean;
+  usuarios_incluidos: number;
+  recursos: { relatorios: boolean; hora_de_voltar: boolean; marca_publica: boolean };
+  proposta: {
+    pago_mensal: number;
+    pago_anual_por_mes: number;
+    equipe_mensal: number;
+    equipe_usuarios: number;
+    aviso: string;
+  };
 }
 
 export interface Settings {

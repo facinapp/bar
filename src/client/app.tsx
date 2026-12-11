@@ -18,6 +18,8 @@ import { EstoqueView } from "./components/estoque-view";
 import { HojeView } from "./components/hoje-view";
 import { LoginView } from "./components/login-view";
 import { MenuView } from "./components/menu-view";
+import { NoitesView } from "./components/noites-view";
+import { PlanoView } from "./components/plano-view";
 import { MesaDetail } from "./components/mesa-detail";
 import { MesasView } from "./components/mesas-view";
 import { PedidoDetail } from "./components/pedido-detail";
@@ -112,6 +114,8 @@ export function App() {
   else if (screen.id === "aviso-novo") corpo = <AvisoForm go={setScreen} />;
   else if (screen.id === "voltar") corpo = <RetornoView go={setScreen} />;
   else if (screen.id === "equipe") corpo = <EquipeView go={setScreen} />;
+  else if (screen.id === "plano") corpo = <PlanoView go={setScreen} />;
+  else if (screen.id === "noites") corpo = <NoitesView go={setScreen} />;
   else corpo = <AjustesView go={setScreen} onShop={setShopName} />;
 
   return (

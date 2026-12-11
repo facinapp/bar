@@ -1,6 +1,6 @@
 import { useEffect } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
-import type { Resumo } from "../api";
+import type { PlanoResumo, Resumo } from "../api";
 import type { Screen } from "../nav";
 import { useResource } from "../use-resource";
 import { AsyncBody } from "./ui/async-body";
@@ -9,6 +9,7 @@ import { ScreenHeader } from "./ui/screen";
 
 export function HojeView(props: { shopName: string; go: (screen: Screen) => void; onShop: (nome: string) => void }) {
   const { data, erro, loading, retry } = useResource<Resumo>("/api/owner/resumo");
+  const plano = useResource<PlanoResumo>("/api/owner/plano");
   useEffect(() => {
     if (data?.shopName) props.onShop(data.shopName);
   }, [data?.shopName]);
@@ -20,6 +21,7 @@ export function HojeView(props: { shopName: string; go: (screen: Screen) => void
       <AsyncBody loading={loading} erro={erro} onRetry={retry}>
         {data && (
           <>
+            {plano.data && <PlanoFaixa plano={plano.data} onAbrir={() => props.go({ id: "plano" })} />}
             <div class="stat-grid">
               <Card onClick={() => props.go({ id: "pedidos" })}>
                 <p class="caption">Pedidos abertos</p>
@@ -55,5 +57,22 @@ export function HojeView(props: { shopName: string; go: (screen: Screen) => void
         )}
       </AsyncBody>
     </div>
+  );
+}
+
+function PlanoFaixa(props: { plano: PlanoResumo; onAbrir: () => void }) {
+  const p = props.plano;
+  const rotulo = p.estado === "pago"
+    ? `${p.fechamentos} fechamentos neste mês, sem teto`
+    : p.estado === "carencia"
+      ? `${p.fechamentos} de ${p.teto}. Carência aberta, faltam ${p.horas_restantes} horas`
+      : p.estado === "bloqueado"
+        ? `${p.fechamentos} de ${p.teto}. Comanda nova pausada até o mês virar`
+        : `${p.fechamentos} de ${p.teto} fechamentos neste mês`;
+  return (
+    <button type="button" class={`plano-faixa plano-${p.estado}`} onClick={props.onAbrir}>
+      <span class="row-title">{p.plano === "pago" ? "Plano pago" : "Plano grátis"}</span>
+      <span class="caption row-meta">{rotulo}</span>
+    </button>
   );
 }
