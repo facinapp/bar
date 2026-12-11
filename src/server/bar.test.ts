@@ -119,6 +119,7 @@ test("bar: hora de voltar lista cliente sem consumo recente", async () => {
   );
   const lista = await listarRetorno("default", 30, "2026-03-09");
   assert.ok(lista.some((r) => r.cliente_name === "Velho Cliente" && r.dias_sem_visita > 30));
+  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
   const api = await req("/api/owner/clientes/retorno");
   assert.equal(api.res.status, 200);
   assert.ok(api.body.lista.some((r: any) => r.cliente_name === "Velho Cliente"));

@@ -2,6 +2,7 @@
  * Pedidos e comandas — criação, status, estoque e fechamento.
  */
 import { get, query, run } from "../db.ts";
+import { podeCriarFechamento, registrarFechamento } from "./plg.ts";
 import { nextPedidoIdentifier, nextComandaIdentifier } from "./identifiers.ts";
 import { baixarEstoque, devolverEstoque } from "./estoque.ts";
 import { calcularTaxaServico, getSettings } from "./settings.ts";
@@ -103,6 +104,10 @@ export async function criarPedidoPublico(opts: {
       [opts.tenant, mesaId],
     );
     if (!comanda) {
+      const trava = await podeCriarFechamento(opts.tenant);
+      if (!trava.ok) {
+        return { ok: false, error: "O bar não está abrindo comanda nova agora. Chame alguém da casa.", status: 403 };
+      }
       const identifier = await nextComandaIdentifier();
       const res = await run(
         `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, status)
@@ -174,6 +179,8 @@ export async function vendaBalcao(opts: {
   if (!isFormaPagamento(opts.forma_pagamento)) {
     return { ok: false, error: "Forma de pagamento inválida.", status: 400 };
   }
+  const trava = await podeCriarFechamento(opts.tenant);
+  if (!trava.ok) return trava;
   const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
   if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
   const baixa = await baixarEstoque(
@@ -212,6 +219,7 @@ export async function vendaBalcao(opts: {
     "SELECT * FROM pedidos WHERE id = ? AND tenant_id = ?",
     [pedidoId, opts.tenant],
   );
+  await registrarFechamento({ tenant: opts.tenant, tipo: "balcao", registroId: pedidoId });
   return { ok: true, pedido: pedido! };
 }
 
@@ -242,6 +250,8 @@ export async function abrirComanda(opts: {
     [opts.mesa_id, opts.tenant],
   );
   if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 404 };
+  const trava = await podeCriarFechamento(opts.tenant);
+  if (!trava.ok) return trava;
   const aberta = await get<{ id: number }>(
     "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
     [opts.tenant, opts.mesa_id],
@@ -362,6 +372,7 @@ export async function fecharComanda(opts: {
     referencia_tipo: "comanda",
     referencia_id: comanda.id,
   });
+  await registrarFechamento({ tenant: opts.tenant, tipo: "comanda", registroId: comanda.id });
   const closed = await get<Record<string, unknown>>(
     "SELECT * FROM comandas WHERE id = ? AND tenant_id = ?",
     [comanda.id, opts.tenant],

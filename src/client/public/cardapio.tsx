@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, mensagemErro, type Produto, type Categoria, type Mesa, type Loja } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
-import { LojaBloco } from "./loja-bloco";
+import { LojaBloco, MarcaFacin } from "./loja-bloco";
 
 type Cart = Record<number, number>;
 
@@ -110,13 +110,14 @@ export function Cardapio(props: { slug?: string } = {}) {
         <a href={tenant ? `/p/${tenant}` : "/"} class="btn-secondary" style={{ marginTop: 24 }}>
           Voltar ao cardápio
         </a>
+        <MarcaFacin visivel={loja?.marca !== false} />
       </div>
     );
   }
 
   return (
     <div class="shell">
-      <LojaBloco loja={loja ?? (nomeLoja ? { nome: nomeLoja } : null)} />
+      <LojaBloco loja={loja ?? (nomeLoja ? { nome: nomeLoja } : null)} marca={loja?.marca !== false} />
       <p class="caption">Passo {passo} de 3</p>
       {erro && <p style={{ color: "#8B1D1D", marginTop: 12 }}>{erro}</p>}
 
@@ -224,6 +225,7 @@ export function Cardapio(props: { slug?: string } = {}) {
           </div>
         </>
       )}
+      <MarcaFacin visivel={loja?.marca !== false} />
     </div>
   );
 }

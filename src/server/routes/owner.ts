@@ -19,6 +19,7 @@ import { listarRetorno } from "../lib/clientes.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
+import { definirPlanoManual, lerPlano, MENSAGEM_RECURSO_PAGO, mesAtualIntervalo, relatorioPeriodo } from "../lib/plg.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -383,6 +384,8 @@ ownerRoutes.get("/api/owner/clientes", async (c) => {
 ownerRoutes.get("/api/owner/clientes/retorno", async (c) => {
   if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  const plano = await lerPlano(tenant);
+  if (!plano.recursos.hora_de_voltar) return c.json({ error: MENSAGEM_RECURSO_PAGO }, 403);
   const settings = await getSettings(tenant);
   const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Bar Piloto";
   const rows = await listarRetorno(tenant, settings.retorno_dias, hojeISO());
@@ -522,6 +525,36 @@ ownerRoutes.post("/api/owner/caixa/fechar", async (c) => {
   const result = await fecharCaixa(tenant, data);
   if (!result.ok) return c.json({ error: result.error }, 400);
   return c.json({ ok: true });
+});
+
+ownerRoutes.get("/api/owner/plano", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  return c.json(await lerPlano(tenantId(c)));
+});
+
+ownerRoutes.post("/api/owner/plano", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as { plano?: string } | null;
+  const plano = body?.plano;
+  if (plano !== "gratis" && plano !== "pago") {
+    return c.json({ error: "Plano inválido. Use grátis ou pago." }, 400);
+  }
+  const resumo = await definirPlanoManual(tenantId(c), plano);
+  return c.json({ ok: true, plano: resumo });
+});
+
+ownerRoutes.get("/api/owner/relatorio", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const plano = await lerPlano(tenant);
+  if (!plano.recursos.relatorios) return c.json({ error: MENSAGEM_RECURSO_PAGO }, 403);
+  const padrao = mesAtualIntervalo();
+  const de = String(c.req.query("de") || padrao.de);
+  const ate = String(c.req.query("ate") || padrao.ate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate) || de > ate) {
+    return c.json({ error: "Informe o período com datas válidas." }, 400);
+  }
+  return c.json(await relatorioPeriodo(tenant, de, ate));
 });
 
 /* re-export helper used by tests */

@@ -230,3 +230,30 @@ CREATE TABLE IF NOT EXISTS mensagem_envios (
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_mensagem_envios_tenant ON mensagem_envios(tenant_id, mensagem_id);
+
+-- Plano do bar (migração 004-plg). gratis | pago, uso do mês e uma linha
+-- por fechamento para o contador não subir duas vezes.
+CREATE TABLE IF NOT EXISTS tenant_plano (
+  tenant_id TEXT PRIMARY KEY,
+  plano TEXT NOT NULL DEFAULT 'gratis',
+  ativado_em TEXT NOT NULL DEFAULT '',
+  origem TEXT NOT NULL DEFAULT '',
+  carencia_mes TEXT NOT NULL DEFAULT '',
+  carencia_aberta_em TEXT NOT NULL DEFAULT '',
+  carencia_ate TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS uso_mensal (
+  tenant_id TEXT NOT NULL,
+  mes TEXT NOT NULL,
+  fechamentos INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, mes)
+);
+CREATE TABLE IF NOT EXISTS uso_eventos (
+  tenant_id TEXT NOT NULL,
+  tipo TEXT NOT NULL,
+  registro_id INTEGER NOT NULL,
+  mes TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, tipo, registro_id)
+);

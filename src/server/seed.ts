@@ -6,6 +6,7 @@
  * quando o tenant novo não tem produtos (seedTenant, cadastro).
  */
 import { get, query, run } from "./db.ts";
+import { ensurePlgSchema } from "./lib/plg-schema.ts";
 
 /** [ordem, nome] */
 const CATEGORIAS: ReadonlyArray<readonly [number, string]> = [
@@ -103,6 +104,7 @@ async function seedClientes(tenant: string): Promise<void> {
 
 export async function ensureSeeded(): Promise<void> {
   try {
+    await ensurePlgSchema();
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('pedido_counter', '0')");
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('comanda_counter', '0')");
     const produtos = await get<{ count: number }>("SELECT COUNT(*) as count FROM produtos");

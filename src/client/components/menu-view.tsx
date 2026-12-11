@@ -15,6 +15,8 @@ const MODULOS: Array<{ id: Screen["id"]; nome: string; texto: string }> = [
   { id: "avisos", nome: "Avisos", texto: "Recado para os clientes" },
   { id: "voltar", nome: "Hora de voltar", texto: "Quem sumiu faz um tempo" },
   { id: "equipe", nome: "Equipe", texto: "Quem atende as mesas" },
+  { id: "noites", nome: "Noites", texto: "Período, produtos e ticket" },
+  { id: "plano", nome: "Plano", texto: "Fechamentos do mês e o teto" },
   { id: "ajustes", nome: "Ajustes", texto: "Nome, endereço, taxa e WhatsApp" },
 ];
 
