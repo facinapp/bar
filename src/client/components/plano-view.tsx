@@ -5,8 +5,12 @@ import type { Screen } from "../nav";
 import { useResource } from "../use-resource";
 import { AsyncBody } from "./ui/async-body";
 import { ScreenHeader } from "./ui/screen";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 function textoEstado(plano: PlanoResumo): string {
+  if (plano.estado === "pago" && plano.origem === "thelinkpays") {
+    return "Plano pago pela assinatura no thelinkpays. Fechamentos do mês sem teto.";
+  }
   if (plano.estado === "pago") {
     return "Plano pago. Fechamentos do mês sem teto. A ativação foi manual, sem cobrança automática.";
   }
@@ -23,6 +27,7 @@ function textoEstado(plano: PlanoResumo): string {
 }
 
 export function PlanoView(props: { go: (screen: Screen) => void }) {
+  const tlp = useThelinkpays();
   const { data, erro, loading, retry, setData } = useResource<PlanoResumo>("/api/owner/plano");
   const [falha, setFalha] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,6 +88,7 @@ export function PlanoView(props: { go: (screen: Screen) => void }) {
               )}
             </section>
 
+            {!tlp?.ligado && (<>
             <section class="card" style={{ marginTop: 12 }}>
               <h2 class="heading" style={{ marginTop: 0 }}>Proposta</h2>
               <p style={{ margin: "8px 0 0" }}>{formatBRL(data.proposta.pago_mensal)} por mês no plano pago.</p>
@@ -92,8 +98,10 @@ export function PlanoView(props: { go: (screen: Screen) => void }) {
               </p>
               <p class="caption">{data.proposta.aviso}</p>
             </section>
-
+            </>)}
+<AssinarThelinkpays estado={tlp} />
             {falha && <p class="form-erro" role="alert">{falha}</p>}
+            {!tlp?.ligado && (<>
             {data.plano === "gratis" ? (
               <button type="button" class="btn-primary" style={{ marginTop: 16 }} disabled={busy} onClick={() => definir("pago")}>
                 {busy ? "Salvando…" : "Ativar o plano pago"}
@@ -104,6 +112,7 @@ export function PlanoView(props: { go: (screen: Screen) => void }) {
               </button>
             )}
             <p class="caption" style={{ marginTop: 8 }}>A ativação é manual. Nada é cobrado daqui.</p>
+            </>)}
           </>
         )}
       </AsyncBody>
