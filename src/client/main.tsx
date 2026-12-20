@@ -4,6 +4,9 @@ import { Landing } from "./public/landing";
 import { Cardapio } from "./public/cardapio";
 import { Vitrine } from "./public/vitrine";
 import "./styles.css";
+import { voltarDoThelinkpays } from "./components/assinar-thelinkpays";
+
+void voltarDoThelinkpays();
 
 // Superfícies:
 //   /          landing do bar

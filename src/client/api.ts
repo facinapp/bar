@@ -163,6 +163,8 @@ export interface Loja {
 
 export interface PlanoResumo {
   plano: "gratis" | "pago";
+  /** "manual" (suporte) ou "thelinkpays" (assinatura). */
+  origem?: string;
   mes: string;
   fechamentos: number;
   teto: number | null;
