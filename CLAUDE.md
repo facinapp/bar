@@ -1,6 +1,6 @@
 # facin.app · bar
 
-Cardápio, mesas e comandas para bares e restaurantes. Um dos 20 apps da facin, vendido por assinatura no thelinkpays. Produção: `bar.facin.app` (Worker `facin-bar`, D1 `db-bar`).
+Cardápio, mesas e comandas para bares e restaurantes. Um dos 20 apps da facin, vendido por assinatura no thelinkpays. Worker `facin-bar`, D1 `db-bar`.
 
 ## Comandos
 
@@ -24,9 +24,13 @@ Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual, entã
 ## Regras que não podem quebrar
 
 1. **Toda query filtra `tenant_id`.** Cada bar cliente é um tenant dentro do mesmo D1. Um id que chega no corpo ou na URL (`cliente_id`, `atendente_id`, `mesa_id`...) é conferido contra o tenant antes de usar, e todo JOIN repete o filtro.
+   Estado atual: vários JOINs com `mesas` e `clientes` não repetem `tenant_id` (`src/server/routes/owner.ts:175-176`, `183-184`, `198-199`, `304-305`; `src/server/lib/lembretes.ts:45`, `112-113`; `src/server/routes/mensagens.ts:21`, `73`).
 2. **Sem credencial válida, `/api/*` responde 401.** Não existe modo aberto. Rota nova de API nasce protegida; só entra em `ABERTO` ou em `/api/public/` com motivo escrito no PR.
+   Estado atual: `/api/owner/setup` está em `ABERTO` e cria o PIN de um tenant que ainda não tem (`src/server/index.ts:45`, `src/server/routes/owner.ts:32-41`). O login Google só decodifica o `id_token`, sem conferir assinatura (`parseGoogleIdToken` em `src/server/routes/auth.ts`). `FACIN_OWNER_PIN`, se definido, vale para qualquer tenant (`src/server/lib/auth.ts:54-57`). O hash do PIN é SHA-256 com sal, sem limite de tentativas (`src/server/lib/owner-crypto.ts:48`).
 3. **Rota pública não devolve dado pessoal só com o telefone** e não dispara chamada ao thelinkpays.
+   Estado atual: `GET /api/public/meus-pedidos` devolve os pedidos do cliente só com o telefone (`src/server/routes/public.ts:107-120`).
 4. **O plano só muda pelo thelinkpays ou pelo suporte.** O dono não se promove sozinho.
+   Estado atual: `POST /api/owner/plano` só é barrado quando `THELINKPAYS_SECRET` existe (`src/server/routes/thelinkpays.ts:15-17`); sem a chave o dono grava o plano sozinho (`src/server/routes/owner.ts:535`).
 5. **Segredos nunca entram no git**: `THELINKPAYS_SECRET`, `FACIN_JWT_SECRET` e PINs são secrets do Worker. `wrangler.toml` só leva vars públicas.
 
 Mudança que encosta em auth, tenancy, cobrança ou rota pública vem com teste que prova a regra (por exemplo, a loja B tentando ler a loja A e recebendo 404 ou 401).
@@ -37,7 +41,7 @@ Mudança que encosta em auth, tenancy, cobrança ou rota pública vem com teste 
 
 ## Entrega
 
-- Branch padrão: `master`. **Todo merge nela publica em produção** pelo Workers Builds. Por isso o trabalho termina em PR aberto com CI verde; merge e deploy são do Tales.
+- Branch padrão: `master`. Segundo o README, **todo merge nela publica em produção** pelo Workers Builds. Por isso o trabalho termina em PR aberto com CI verde; merge e deploy são do Tales.
 - Nunca rodar `wrangler deploy`, `wrangler d1 execute --remote` nem `wrangler secret` sem pedido explícito.
 - Mudança de schema: `schema.sql` sozinho não altera o D1 de produção, que já tem dados. Inclua a migração em `src/server/migrations/` e diga no PR qual comando o Tales precisa rodar.
 - Faça o que foi pedido. Não corrija, otimize nem estenda nada fora do pedido, a menos que o pedido não funcione sem isso; o que encontrar pelo caminho vai como nota no PR.
