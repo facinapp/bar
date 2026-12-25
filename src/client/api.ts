@@ -193,6 +193,9 @@ export interface Settings {
   taxa_servico_percent: number;
   retorno_dias: number;
   estoque_alerta: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export interface Resumo {

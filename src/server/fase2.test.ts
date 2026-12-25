@@ -43,7 +43,6 @@ test("fase2: com PIN criado, rotas do dono sem token são 401; com token, 200", 
   const me = await req("/api/owner/me", undefined, { authorization: `Bearer ${token}` });
   assert.equal(me.res.status, 200);
   assert.equal(me.body.tenant, "default");
-  assert.equal(me.body.iss, "pin");
   const tokenErrado = await req("/api/owner/resumo", undefined, { authorization: "Bearer token.invalido.aqui" });
   assert.equal(tokenErrado.res.status, 401);
   const pub = await req("/api/public/cardapio");

@@ -5,31 +5,20 @@
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja, pixDaLoja, whatsappDaLoja } from "../lib/settings.ts";
 import { criarPedidoPublico } from "../lib/pedidos.ts";
 import { gerarFilaParaPedido, carregarPedidoFila } from "../lib/lembretes.ts";
-import { buildPixPayload } from "../core/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { lerPlano } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
-function pixEnv(c: { env?: Record<string, unknown> }) {
-  const chave = c.env?.FACIN_PIX_CHAVE;
-  const nome = c.env?.FACIN_PIX_NOME;
-  const cidade = c.env?.FACIN_PIX_CIDADE;
-  return {
-    chave: typeof chave === "string" ? chave : "",
-    nome: typeof nome === "string" ? nome : "",
-    cidade: typeof cidade === "string" ? cidade : "",
-  };
-}
-
 publicRoutes.get("/api/public/loja", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const pix = pixEnv(c);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Bar Piloto";
+  const env = c.env as Record<string, unknown> | undefined;
+  const shopName = nomeDaLoja(tenant, settings, env);
+  const pix = pixDaLoja(settings, tenant, env, shopName);
   const tenantRow = await get<{ nome: string; whatsapp: string }>(
     "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?", [tenant],
   ).catch(() => null);
@@ -37,13 +26,13 @@ publicRoutes.get("/api/public/loja", async (c) => {
   return c.json({
     tenant,
     nome: settings.nome || tenantRow?.nome || shopName,
-    whatsapp: settings.whatsapp || tenantRow?.whatsapp || (c.env?.FACIN_WHATSAPP as string) || "",
+    whatsapp: whatsappDaLoja(tenant, settings, tenantRow?.whatsapp ?? "", env),
     endereco: settings.endereco,
     marca: plano.marca,
     taxa_servico_ativa: settings.taxa_servico_ativa,
     taxa_servico_percent: settings.taxa_servico_percent,
     pix: {
-      configurado: Boolean(pix.chave && pix.nome),
+      configurado: Boolean(pix),
     },
   });
 });
@@ -91,7 +80,7 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   if (!result.ok) return c.json({ error: result.error }, (result.status as 400) ?? 400);
 
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Bar Piloto";
+  const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const fila = await carregarPedidoFila(tenant, Number(result.pedido.id));
   if (fila) await gerarFilaParaPedido(tenant, shopName, fila);
 
@@ -131,6 +120,6 @@ publicRoutes.get("/api/public/tenant/:slug", async (c) => {
   const settings = await getSettings(tenant);
   return c.json({
     tenant,
-    nome: settings.nome || row?.nome || (c.env?.FACIN_SHOP_NAME as string) || "Bar Piloto",
+    nome: settings.nome || row?.nome || nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
   });
 });

@@ -4,7 +4,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings, saveSettings, defaultSettings } from "../lib/settings.ts";
+import { getSettings, saveSettings, defaultSettings, chavePixValida } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
 
@@ -39,6 +39,17 @@ settingsRoutes.put("/api/settings", async (c) => {
   if (typeof body.estoque_alerta === "number" && body.estoque_alerta >= 0 && body.estoque_alerta <= 1000) {
     next.estoque_alerta = Math.floor(body.estoque_alerta);
   }
+  // Pix do próprio bar: CPF/CNPJ, celular +55, e-mail ou chave aleatória.
+  // Vazio apaga a chave (o fechamento deixa de mostrar o código Pix).
+  if (body.pix_chave !== undefined) {
+    const chave = String(body.pix_chave ?? "").trim();
+    if (chave && !chavePixValida(chave)) {
+      return c.json({ error: "Chave Pix inválida. Use CPF ou CNPJ (só números), celular com +55, e-mail ou a chave aleatória." }, 400);
+    }
+    next.pix_chave = chave;
+  }
+  if (typeof body.pix_nome === "string") next.pix_nome = body.pix_nome.trim().slice(0, 25);
+  if (typeof body.pix_cidade === "string") next.pix_cidade = body.pix_cidade.trim().slice(0, 15);
   await saveSettings(tenant, next);
   return c.json({ ok: true, settings: next });
 });

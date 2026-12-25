@@ -42,7 +42,7 @@ export async function carregarPedidoFila(tenant: string, pedidoId: number): Prom
             COALESCE(c.nao_receber_whatsapp, 0) as nao_receber_whatsapp,
             m.numero as mesa_numero
      FROM pedidos p
-     LEFT JOIN clientes c ON c.id = p.cliente_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
      LEFT JOIN mesas m ON m.id = p.mesa_id AND m.tenant_id = p.tenant_id
      WHERE p.id = ? AND p.tenant_id = ?`,
     [pedidoId, tenant],
@@ -109,8 +109,8 @@ export async function listarFila(tenant: string): Promise<FilaItem[]> {
             p.identifier, p.cliente_id,
             c.name as cliente_name, c.phone as cliente_phone
      FROM lembretes_fila f
-     JOIN pedidos p ON p.id = f.pedido_id
-     LEFT JOIN clientes c ON c.id = p.cliente_id
+     JOIN pedidos p ON p.id = f.pedido_id AND p.tenant_id = f.tenant_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
      WHERE f.tenant_id = ? AND f.status IN ('pendente', 'enviado')
      ORDER BY f.enviar_apos ASC, f.id ASC`,
     [tenant],

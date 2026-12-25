@@ -1,25 +1,35 @@
 /**
  * Rotas do dono — painel: hoje, comandas, pedidos, produtos, mesas,
  * clientes, caixa e venda no balcão. Protegidas por requireOwnerStrict
- * no middleware de /api/owner/*.
+ * no middleware de /api/owner/*: só o token do dono do próprio bar.
+ *
+ * O PIN (setup/login/status) é público por necessidade. O login por PIN
+ * tem limite de tentativas por bar e por IP (core/limite.ts). Ids que
+ * chegam no corpo (cliente, atendente, categoria) são conferidos contra
+ * o bar antes de gravar.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
-  ownerHasPin, setupOwnerPin, loginOwnerPin, requireOwnerStrict, verifyOwner,
+  ownerHasPin, setupOwnerPin, loginOwnerPin, requireOwnerStrict, verifyOwner, criarPinDaConta,
 } from "../lib/auth.ts";
-import { getSettings, calcularTaxaServico } from "../lib/settings.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
+  limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { getSettings, calcularTaxaServico, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { listarEstoqueBaixo } from "../lib/estoque.ts";
 import {
   abrirComanda, lancarItensComanda, fecharComanda, vendaBalcao, mudarStatusPedido, recalcularComanda,
+  idDoTenant,
 } from "../lib/pedidos.ts";
 import { resumoCaixa, fecharCaixa, registrarMovimento, isFormaPagamento, hojeISO } from "../lib/caixa.ts";
 import { listarRetorno } from "../lib/clientes.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
-import { definirPlanoManual, lerPlano, MENSAGEM_RECURSO_PAGO, mesAtualIntervalo, relatorioPeriodo } from "../lib/plg.ts";
+import { lerPlano, MENSAGEM_RECURSO_PAGO, mesAtualIntervalo, relatorioPeriodo } from "../lib/plg.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -29,13 +39,25 @@ ownerRoutes.get("/api/owner/status", async (c) => {
   return c.json({ hasPin, tenant });
 });
 
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+// instalação nova. Um bar cadastrado só cria o PIN já logado na conta, e
+// nunca troca um PIN que já existe.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await setupOwnerPin(c as never, tenant, String(body?.pin ?? ""));
+  const pin = String(body?.pin ?? "");
+  if (await requireOwnerStrict(c as never)) {
+    const result = await criarPinDaConta(tenant, pin);
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    return c.json({ ok: true });
+  }
+  if (await ownerHasPin(c, tenant)) {
+    return c.json({ error: "PIN já criado para este bar — entre com o PIN." }, 409);
+  }
+  const result = await setupOwnerPin(c, tenant, pin);
   if (!result.ok) {
-    const status = result.error?.includes("já criado") ? 409 : 400;
-    return c.json({ error: result.error }, status);
+    if (result.status === 409) return c.json({ error: "Entre com a conta do bar para criar o PIN." }, 401);
+    return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
 });
@@ -43,15 +65,23 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await loginOwnerPin(c as never, tenant, String(body?.pin ?? ""));
-  if (!result.ok) return c.json({ error: result.error }, 401);
+  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
+  const espera = await segundosBloqueado(chaves);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) {
+    await registrarTentativa(chaves[0], LIMITE_CONTA);
+    await registrarTentativa(chaves[1], LIMITE_IP);
+    return c.json({ error: result.error }, 401);
+  }
+  await limparTentativas(chaves[0]);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
 ownerRoutes.get("/api/owner/me", async (c) => {
   const claims = await requireOwnerStrict(c as never);
   if (!claims) return c.json({ error: "Login necessário." }, 401);
-  return c.json({ tenant: claims.tenant, email: claims.email ?? null, iss: claims.iss ?? "piloto" });
+  return c.json({ tenant: claims.tenant, iss: claims.iss ?? null });
 });
 
 ownerRoutes.get("/api/owner/resumo", async (c) => {
@@ -78,7 +108,7 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
     caixa_saldo: caixa.saldo,
     caixa_por_forma: caixa.por_forma,
     estoque_baixo: estoqueBaixo,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Bar Piloto",
+    shopName: nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
   });
 });
 
@@ -108,11 +138,13 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
   const price = Number(body?.price ?? 0);
   if (!name) return c.json({ error: "Informe o nome do produto." }, 400);
   if (!(price >= 0)) return c.json({ error: "Preço inválido." }, 400);
+  const categoria = await idDoTenant(tenant, "categorias", body?.categoria_id);
+  if (!categoria.ok) return c.json({ error: categoria.error }, 400);
   const res = await run(
     `INSERT INTO produtos (tenant_id, categoria_id, name, description, price, cost, stock, estoque_min, ativo)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
-      tenant, Number(body?.categoria_id ?? 0), name, String(body?.description ?? ""),
+      tenant, categoria.id, name, String(body?.description ?? ""),
       price, Number(body?.cost ?? 0), Number(body?.stock ?? 0), Number(body?.estoque_min ?? 5),
     ],
   );
@@ -126,6 +158,8 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
   const existing = await get("SELECT id FROM produtos WHERE id = ? AND tenant_id = ?", [id, tenant]);
   if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
+  const categoria = body?.categoria_id != null ? await idDoTenant(tenant, "categorias", body.categoria_id) : null;
+  if (categoria && !categoria.ok) return c.json({ error: categoria.error }, 400);
   await run(
     `UPDATE produtos SET
        name = COALESCE(?, name), description = COALESCE(?, description),
@@ -139,7 +173,7 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
       body?.price != null ? Number(body.price) : null,
       body?.stock != null ? Number(body.stock) : null,
       body?.estoque_min != null ? Number(body.estoque_min) : null,
-      body?.categoria_id != null ? Number(body.categoria_id) : null,
+      categoria?.ok ? categoria.id : null,
       body?.ativo != null ? (body.ativo ? 1 : 0) : null,
       id, tenant,
     ],
@@ -172,16 +206,16 @@ ownerRoutes.get("/api/owner/comandas", async (c) => {
     ? await query(
         `SELECT co.*, m.numero as mesa_numero, cl.name as cliente_name
          FROM comandas co
-         LEFT JOIN mesas m ON m.id = co.mesa_id
-         LEFT JOIN clientes cl ON cl.id = co.cliente_id
+         LEFT JOIN mesas m ON m.id = co.mesa_id AND m.tenant_id = co.tenant_id
+         LEFT JOIN clientes cl ON cl.id = co.cliente_id AND cl.tenant_id = co.tenant_id
          WHERE co.tenant_id = ? AND co.status = ? ORDER BY co.id DESC`,
         [tenant, status],
       )
     : await query(
         `SELECT co.*, m.numero as mesa_numero, cl.name as cliente_name
          FROM comandas co
-         LEFT JOIN mesas m ON m.id = co.mesa_id
-         LEFT JOIN clientes cl ON cl.id = co.cliente_id
+         LEFT JOIN mesas m ON m.id = co.mesa_id AND m.tenant_id = co.tenant_id
+         LEFT JOIN clientes cl ON cl.id = co.cliente_id AND cl.tenant_id = co.tenant_id
          WHERE co.tenant_id = ? ORDER BY co.id DESC LIMIT 100`,
         [tenant],
       );
@@ -195,8 +229,8 @@ ownerRoutes.get("/api/owner/comandas/:id", async (c) => {
   const comanda = await get(
     `SELECT co.*, m.numero as mesa_numero, cl.name as cliente_name
      FROM comandas co
-     LEFT JOIN mesas m ON m.id = co.mesa_id
-     LEFT JOIN clientes cl ON cl.id = co.cliente_id
+     LEFT JOIN mesas m ON m.id = co.mesa_id AND m.tenant_id = co.tenant_id
+     LEFT JOIN clientes cl ON cl.id = co.cliente_id AND cl.tenant_id = co.tenant_id
      WHERE co.id = ? AND co.tenant_id = ?`,
     [id, tenant],
   );
@@ -261,12 +295,13 @@ ownerRoutes.post("/api/owner/comandas/:id/fechar", async (c) => {
 
   let pixPayload = "";
   if (forma === "pix") {
-    const chave = c.env?.FACIN_PIX_CHAVE as string | undefined;
-    const nome = c.env?.FACIN_PIX_NOME as string | undefined;
-    const cidade = c.env?.FACIN_PIX_CIDADE as string | undefined;
-    if (chave && nome) {
+    // Pix do próprio bar (Ajustes). O Pix do Worker só vale para o piloto.
+    const settings = await getSettings(tenant);
+    const env = c.env as Record<string, unknown> | undefined;
+    const pix = pixDaLoja(settings, tenant, env, nomeDaLoja(tenant, settings, env));
+    if (pix) {
       pixPayload = buildPixPayload({
-        chave, nome, cidade: cidade || "BRASIL", valor: comanda.total,
+        chave: pix.chave, nome: pix.nome, cidade: pix.cidade, valor: comanda.total,
         txid: `CMD${c.req.param("id")}`,
       });
     }
@@ -276,7 +311,7 @@ ownerRoutes.post("/api/owner/comandas/:id/fechar", async (c) => {
         precisa_confirmacao_pix: true,
         total: comanda.total,
         pix_payload: pixPayload,
-        pix_configurado: Boolean(chave && nome),
+        pix_configurado: Boolean(pix),
       });
     }
   }
@@ -301,16 +336,16 @@ ownerRoutes.get("/api/owner/pedidos", async (c) => {
     ? await query(
         `SELECT p.*, m.numero as mesa_numero, cl.name as cliente_name, cl.phone as cliente_phone
          FROM pedidos p
-         LEFT JOIN mesas m ON m.id = p.mesa_id
-         LEFT JOIN clientes cl ON cl.id = p.cliente_id
+         LEFT JOIN mesas m ON m.id = p.mesa_id AND m.tenant_id = p.tenant_id
+         LEFT JOIN clientes cl ON cl.id = p.cliente_id AND cl.tenant_id = p.tenant_id
          WHERE p.tenant_id = ? AND p.status = ? ORDER BY p.id DESC`,
         [tenant, status],
       )
     : await query(
         `SELECT p.*, m.numero as mesa_numero, cl.name as cliente_name, cl.phone as cliente_phone
          FROM pedidos p
-         LEFT JOIN mesas m ON m.id = p.mesa_id
-         LEFT JOIN clientes cl ON cl.id = p.cliente_id
+         LEFT JOIN mesas m ON m.id = p.mesa_id AND m.tenant_id = p.tenant_id
+         LEFT JOIN clientes cl ON cl.id = p.cliente_id AND cl.tenant_id = p.tenant_id
          WHERE p.tenant_id = ? ORDER BY p.id DESC LIMIT 100`,
         [tenant],
       );
@@ -324,8 +359,8 @@ ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
   const pedido = await get(
     `SELECT p.*, m.numero as mesa_numero, cl.name as cliente_name, cl.phone as cliente_phone
      FROM pedidos p
-     LEFT JOIN mesas m ON m.id = p.mesa_id
-     LEFT JOIN clientes cl ON cl.id = p.cliente_id
+     LEFT JOIN mesas m ON m.id = p.mesa_id AND m.tenant_id = p.tenant_id
+     LEFT JOIN clientes cl ON cl.id = p.cliente_id AND cl.tenant_id = p.tenant_id
      WHERE p.id = ? AND p.tenant_id = ?`,
     [id, tenant],
   );
@@ -387,7 +422,7 @@ ownerRoutes.get("/api/owner/clientes/retorno", async (c) => {
   const plano = await lerPlano(tenant);
   if (!plano.recursos.hora_de_voltar) return c.json({ error: MENSAGEM_RECURSO_PAGO }, 403);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Bar Piloto";
+  const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const rows = await listarRetorno(tenant, settings.retorno_dias, hojeISO());
   const lista = rows.map((r) => {
     const mensagem = retornoMessage({
@@ -506,13 +541,15 @@ ownerRoutes.post("/api/owner/caixa/movimentos", async (c) => {
   if (tipo === "entrada" && !isFormaPagamento(forma)) {
     return c.json({ error: "Forma de pagamento inválida." }, 400);
   }
+  const atendente = await idDoTenant(tenant, "atendentes", body?.atendente_id);
+  if (!atendente.ok) return c.json({ error: atendente.error }, 400);
   const id = await registrarMovimento({
     tenant,
     tipo,
     forma_pagamento: isFormaPagamento(forma) ? forma : "",
     valor,
     descricao: String(body?.descricao ?? ""),
-    atendente_id: Number(body?.atendente_id ?? 0),
+    atendente_id: atendente.id,
   });
   return c.json({ ok: true, id }, 201);
 });
@@ -532,16 +569,9 @@ ownerRoutes.get("/api/owner/plano", async (c) => {
   return c.json(await lerPlano(tenantId(c)));
 });
 
-ownerRoutes.post("/api/owner/plano", async (c) => {
-  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
-  const body = await c.req.json().catch(() => null) as { plano?: string } | null;
-  const plano = body?.plano;
-  if (plano !== "gratis" && plano !== "pago") {
-    return c.json({ error: "Plano inválido. Use grátis ou pago." }, 400);
-  }
-  const resumo = await definirPlanoManual(tenantId(c), plano);
-  return c.json({ ok: true, plano: resumo });
-});
+// O dono nunca marca o plano pago sozinho: o pago vem da assinatura no
+// thelinkpays ou do suporte (/api/suporte/plano). O POST/PUT/PATCH de
+// /api/owner/plano responde 403 em routes/thelinkpays.ts.
 
 ownerRoutes.get("/api/owner/relatorio", async (c) => {
   if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);

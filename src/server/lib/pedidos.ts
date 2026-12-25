@@ -25,6 +25,26 @@ export interface ItemInput {
   quantidade: number;
 }
 
+/**
+ * Confere que o id vindo do corpo do pedido (cliente, atendente,
+ * categoria) é deste bar. 0 ou vazio quer dizer "nenhum" e passa.
+ * Sem isso, um dono gravava o cliente_id de outro bar e a listagem
+ * (JOIN) devolvia nome e telefone de cliente alheio.
+ */
+const TABELAS_COM_ID = { clientes: "Cliente", atendentes: "Atendente", categorias: "Categoria" } as const;
+
+export async function idDoTenant(
+  tenant: string, tabela: keyof typeof TABELAS_COM_ID, valor: unknown,
+): Promise<{ ok: true; id: number } | { ok: false; error: string; status: number }> {
+  if (valor === undefined || valor === null || valor === "" || valor === 0) return { ok: true, id: 0 };
+  const id = Number(valor);
+  if (!Number.isInteger(id) || id < 0) return { ok: false, error: `${TABELAS_COM_ID[tabela]} inválido.`, status: 400 };
+  if (id === 0) return { ok: true, id: 0 };
+  const row = await get<{ id: number }>(`SELECT id FROM ${tabela} WHERE id = ? AND tenant_id = ?`, [id, tenant]);
+  if (!row) return { ok: false, error: `${TABELAS_COM_ID[tabela]} não encontrado.`, status: 400 };
+  return { ok: true, id };
+}
+
 export async function findOrCreateCliente(
   tenant: string, nome: string, telefone: string,
 ): Promise<{ id: number } | { error: string }> {
@@ -179,6 +199,10 @@ export async function vendaBalcao(opts: {
   if (!isFormaPagamento(opts.forma_pagamento)) {
     return { ok: false, error: "Forma de pagamento inválida.", status: 400 };
   }
+  const cliente = await idDoTenant(opts.tenant, "clientes", opts.cliente_id);
+  if (!cliente.ok) return cliente;
+  const atendente = await idDoTenant(opts.tenant, "atendentes", opts.atendente_id);
+  if (!atendente.ok) return atendente;
   const trava = await podeCriarFechamento(opts.tenant);
   if (!trava.ok) return trava;
   const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
@@ -195,7 +219,7 @@ export async function vendaBalcao(opts: {
     `INSERT INTO pedidos
      (tenant_id, identifier, comanda_id, mesa_id, cliente_id, atendente_id, tipo, status, total, forma_pagamento, origem)
      VALUES (?, ?, 0, 0, ?, ?, 'balcao', 'entregue', ?, ?, 'balcao')`,
-    [opts.tenant, identifier, opts.cliente_id ?? 0, opts.atendente_id ?? 0, total, opts.forma_pagamento],
+    [opts.tenant, identifier, cliente.id, atendente.id, total, opts.forma_pagamento],
   );
   const pedidoId = Number(res.lastInsertRowid);
   for (const linha of loaded.linhas) {
@@ -211,7 +235,7 @@ export async function vendaBalcao(opts: {
     forma_pagamento: opts.forma_pagamento,
     valor: total,
     descricao: `Venda balcão ${identifier}`,
-    atendente_id: opts.atendente_id ?? 0,
+    atendente_id: atendente.id,
     referencia_tipo: "pedido",
     referencia_id: pedidoId,
   });
@@ -250,6 +274,10 @@ export async function abrirComanda(opts: {
     [opts.mesa_id, opts.tenant],
   );
   if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 404 };
+  const cliente = await idDoTenant(opts.tenant, "clientes", opts.cliente_id);
+  if (!cliente.ok) return cliente;
+  const atendente = await idDoTenant(opts.tenant, "atendentes", opts.atendente_id);
+  if (!atendente.ok) return atendente;
   const trava = await podeCriarFechamento(opts.tenant);
   if (!trava.ok) return trava;
   const aberta = await get<{ id: number }>(
@@ -261,7 +289,7 @@ export async function abrirComanda(opts: {
   const res = await run(
     `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, atendente_id, status)
      VALUES (?, ?, ?, ?, ?, 'aberta')`,
-    [opts.tenant, identifier, opts.mesa_id, opts.cliente_id ?? 0, opts.atendente_id ?? 0],
+    [opts.tenant, identifier, opts.mesa_id, cliente.id, atendente.id],
   );
   await run(
     "UPDATE mesas SET status = 'ocupada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",

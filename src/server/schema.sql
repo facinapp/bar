@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
+  -- Troca de endereço: uma vez só, antes do plano pago.
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
@@ -48,6 +50,10 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   taxa_servico_percent REAL NOT NULL DEFAULT 0,
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   estoque_alerta INTEGER NOT NULL DEFAULT 5,
+  -- Pix do próprio bar (sem chave, o fechamento não mostra código Pix).
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT '',
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
@@ -256,4 +262,11 @@ CREATE TABLE IF NOT EXISTS uso_eventos (
   mes TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (tenant_id, tipo, registro_id)
+);
+-- Limite de tentativas de login, recuperação e cadastro (core/limite.ts).
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );
