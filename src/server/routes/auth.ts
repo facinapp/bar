@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
 import { verifyAccessRequest } from "../lib/access.ts";
-import { signOwnerToken, hashPin, verifyPin, isValidPin } from "../lib/owner-crypto.ts";
+import { signOwnerToken, hashPin, verifyPin, isValidPin } from "../core/cripto.ts";
 import { seedTenant } from "../seed.ts";
 import { getSettings } from "../lib/settings.ts";
 
@@ -204,7 +204,7 @@ authRoutes.post("/api/auth/slug", async (c) => {
     "SELECT jwt_secret FROM owner_auth WHERE tenant_id = ?", [tenant],
   );
   if (!secretRow?.jwt_secret) return c.json({ error: "Login necessário." }, 401);
-  const { verifyOwnerToken } = await import("../lib/owner-crypto.ts");
+  const { verifyOwnerToken } = await import("../core/cripto.ts");
   if (!(await verifyOwnerToken(token, secretRow.jwt_secret, tenant))) {
     return c.json({ error: "Login necessário." }, 401);
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { makeClient } from "./test-client.ts";
 import { calcularTaxaServico, defaultSettings } from "./lib/settings.ts";
 import { slugifyTenant, isValidTenantSlug } from "./lib/tenancy.ts";
-import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./lib/owner-crypto.ts";
+import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./core/cripto.ts";
 import { listarRetorno } from "./lib/clientes.ts";
 import { bindDatabase, run } from "./db.ts";
 
@@ -84,7 +84,7 @@ test("bar: fechamento Pix exige confirmação manual", async () => {
     method: "POST", body: JSON.stringify({ forma_pagamento: "pix" }),
   });
   assert.equal(pendente.body.precisa_confirmacao_pix, true);
-  assert.ok(pendente.body.pix_payload.startsWith("000202"));
+  assert.ok(pendente.body.pix_payload.startsWith("000201"));
   assert.equal(pendente.body.pix_configurado, true);
   const fechado = await req(`/api/owner/comandas/${aberta.body.comanda.id}/fechar`, {
     method: "POST", body: JSON.stringify({ forma_pagamento: "pix", pix_confirmado: true }),

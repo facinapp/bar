@@ -8,7 +8,7 @@ import { tenantId } from "../lib/tenancy.ts";
 import { getSettings } from "../lib/settings.ts";
 import { criarPedidoPublico } from "../lib/pedidos.ts";
 import { gerarFilaParaPedido, carregarPedidoFila } from "../lib/lembretes.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { lerPlano } from "../lib/plg.ts";
 

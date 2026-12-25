@@ -16,7 +16,7 @@ import {
 } from "../lib/pedidos.ts";
 import { resumoCaixa, fecharCaixa, registrarMovimento, isFormaPagamento, hojeISO } from "../lib/caixa.ts";
 import { listarRetorno } from "../lib/clientes.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 import { definirPlanoManual, lerPlano, MENSAGEM_RECURSO_PAGO, mesAtualIntervalo, relatorioPeriodo } from "../lib/plg.ts";
