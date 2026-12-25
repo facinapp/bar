@@ -30,6 +30,29 @@ function setup(envExtra: Record<string, unknown> = {}, embrulhar?: (db: Database
   return { req, sqlite };
 }
 
+/**
+ * No D1 as instruções de dois pedidos se intercalam; no SQLite dos testes,
+ * quase nunca. A barreira segura a primeira instrução que casa com `re` até
+ * dois pedidos chegarem nela, então os dois já passaram pelas conferências.
+ */
+function setupComBarreira(re: RegExp, envExtra: Record<string, unknown> = {}) {
+  let armada = false;
+  let esperando: Array<() => void> = [];
+  const base = setup(envExtra, (db) => ({
+    ...db,
+    async run(sql: string, params: unknown[] = []) {
+      if (armada && re.test(sql)) {
+        await new Promise<void>((solta) => {
+          esperando.push(solta);
+          if (esperando.length === 2) { esperando.forEach((f) => f()); esperando = []; armada = false; }
+        });
+      }
+      return db.run(sql, params);
+    },
+  }));
+  return { ...base, armar: () => { armada = true; } };
+}
+
 let contas = 0;
 async function criarBar(req: ReturnType<typeof setup>["req"], nome: string) {
   const n = ++contas;
@@ -196,25 +219,9 @@ test("cadastro: erro de formulário não conta no limite de cadastro por IP", as
 });
 
 test("slug: duas trocas ao mesmo tempo, só uma passa e nenhum bar fantasma nasce", async () => {
-  // No D1 as instruções de dois pedidos se intercalam: as duas trocas passam
-  // pelas conferências antes de qualquer uma gravar. A barreira segura a
-  // primeira gravação em `tenants` até as duas chegarem nela.
-  let esperando: Array<() => void> = [];
-  const { req, sqlite } = setup({}, (db) => ({
-    ...db,
-    async run(sql: string, params: unknown[] = []) {
-      if (/^UPDATE tenants SET tenant_id/.test(sql) && barreira) {
-        await new Promise<void>((solta) => {
-          esperando.push(solta);
-          if (esperando.length === 2) { esperando.forEach((f) => f()); esperando = []; barreira = false; }
-        });
-      }
-      return db.run(sql, params);
-    },
-  }));
-  let barreira = false;
+  const { req, sqlite, armar } = setupComBarreira(/^UPDATE tenants SET tenant_id/);
   const loja = await criarBar(req, "Bar Corrida Slug");
-  barreira = true;
+  armar();
   const r = await Promise.all(["endereco-um", "endereco-dois"].map((slug) =>
     req("POST", "/api/auth/slug", { slug }, loja.auth)));
   const status = r.map((x) => x.status).sort();
@@ -262,4 +269,36 @@ test("thelinkpays fora do ar: a falha fica 60 s e o cardápio não chama de novo
   for (let i = 0; i < 5; i++) assert.equal((await lerPlano("bar-pago")).plano, "pago");
   assert.equal(chamadas, depoisDaPrimeira);
   configurarThelinkpays({});
+});
+
+test("corrida: dois fechamentos da mesma comanda lançam a venda uma vez só no caixa", async () => {
+  const { req, sqlite, armar } = setupComBarreira(/^\s*UPDATE comandas SET status = 'fechada'/);
+  const loja = await criarBar(req, "Bar Fecha Duas");
+  const mesa = sqlite.prepare("SELECT id FROM mesas WHERE tenant_id = ? ORDER BY numero LIMIT 1").get(loja.tenant) as { id: number };
+  const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number };
+  const aberta = await req("POST", "/api/owner/comandas", { mesa_id: mesa.id }, loja.auth);
+  assert.equal(aberta.status, 201, JSON.stringify(aberta.body));
+  const id = aberta.body.comanda.id as number;
+  assert.equal((await req("POST", `/api/owner/comandas/${id}/itens`, { itens: [{ produto_id: produto.id, quantidade: 2 }] }, loja.auth)).status < 300, true);
+  armar();
+  const r = await Promise.all([1, 2].map(() => req("POST", `/api/owner/comandas/${id}/fechar`, { forma_pagamento: "dinheiro" }, loja.auth)));
+  assert.deepEqual(r.map((x) => x.status).sort(), [200, 400], JSON.stringify(r.map((x) => x.body)));
+  const vendas = (sqlite.prepare("SELECT COUNT(*) as n FROM caixa_movimentos WHERE tenant_id = ? AND referencia_tipo = 'comanda' AND referencia_id = ?").get(loja.tenant, id) as { n: number }).n;
+  assert.equal(vendas, 1);
+});
+
+test("corrida: dois cancelamentos do mesmo pedido devolvem o estoque uma vez só", async () => {
+  const { req, sqlite, armar } = setupComBarreira(/^UPDATE pedidos SET status/);
+  const loja = await criarBar(req, "Bar Cancela Duas");
+  const produto = sqlite.prepare("SELECT id, stock FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number; stock: number };
+  const pedido = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, {
+    nome: "Cliente", telefone: "(81) 91234-5678", tipo: "retirada", itens: [{ produto_id: produto.id, quantidade: 3 }],
+  });
+  assert.equal(pedido.status, 201);
+  const id = (sqlite.prepare("SELECT id FROM pedidos WHERE tenant_id = ? AND identifier = ?").get(loja.tenant, pedido.body.identifier) as { id: number }).id;
+  armar();
+  const r = await Promise.all([1, 2].map(() => req("POST", `/api/owner/pedidos/${id}/status`, { status: "cancelado" }, loja.auth)));
+  assert.equal(r.filter((x) => x.status === 200).length, 1, JSON.stringify(r.map((x) => x.body)));
+  const estoque = (sqlite.prepare("SELECT stock FROM produtos WHERE id = ?").get(produto.id) as { stock: number }).stock;
+  assert.equal(estoque, produto.stock);
 });

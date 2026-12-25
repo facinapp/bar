@@ -412,12 +412,15 @@ export async function fecharComanda(opts: {
     return { ok: false, error: "Confirme o recebimento do Pix para fechar a conta.", status: 400 };
   }
 
-  await run(
+  // Só fecha a que ainda está aberta: dois toques em "Fechar" ao mesmo
+  // tempo não lançam a venda duas vezes no caixa.
+  const fechou = await run(
     `UPDATE comandas SET status = 'fechada', forma_pagamento = ?, pix_confirmado = ?,
      closed_at = datetime('now'), updated_at = datetime('now')
-     WHERE id = ? AND tenant_id = ?`,
+     WHERE id = ? AND tenant_id = ? AND status = 'aberta'`,
     [opts.forma_pagamento, opts.forma_pagamento === "pix" ? 1 : 0, comanda.id, opts.tenant],
   );
+  if (!fechou.changes) return { ok: false, error: "Comanda já fechada.", status: 400 };
   await run(
     "UPDATE mesas SET status = 'livre', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
     [comanda.mesa_id, opts.tenant],
@@ -455,6 +458,13 @@ export async function mudarStatusPedido(
   if (!permitidos.includes(status)) {
     return { ok: false, error: `Não é possível mudar de ${pedido.status} para ${status}.`, status: 400 };
   }
+  // Muda só se o status ainda é o que foi lido: dois cancelamentos ao mesmo
+  // tempo não devolvem o estoque duas vezes.
+  const mudou = await run(
+    "UPDATE pedidos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+    [status, pedidoId, tenant, pedido.status],
+  );
+  if (!mudou.changes) return { ok: false, error: "O pedido mudou enquanto isso. Atualize a tela.", status: 409 };
   if (status === "cancelado") {
     const itens = await query<{ produto_id: number; quantidade: number }>(
       "SELECT produto_id, quantidade FROM pedido_itens WHERE pedido_id = ? AND tenant_id = ?",
@@ -464,9 +474,5 @@ export async function mudarStatusPedido(
     const { cancelarFilaPendente } = await import("./lembretes.ts");
     await cancelarFilaPendente(tenant, pedidoId);
   }
-  await run(
-    "UPDATE pedidos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [status, pedidoId, tenant],
-  );
   return { ok: true };
 }
