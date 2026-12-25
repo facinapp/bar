@@ -1,10 +1,24 @@
-/** Pedido público em 3 passos: cardápio, mesa/retirada, confirmação. */
+/**
+ * Pedido público em 3 passos: cardápio, mesa/retirada, confirmação.
+ *
+ * Pedido na mesa só pelo QR da mesa (`?mesa=<n>&codigo=<código>`): o código
+ * vai junto e o bar só lança na comanda daquela mesa. Sem o QR, só retirada.
+ */
 import { useEffect, useState } from "preact/hooks";
-import { api, mensagemErro, type Produto, type Categoria, type Mesa, type Loja } from "../api";
+import { api, mensagemErro, type Produto, type Categoria, type Loja } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
 import { LojaBloco, MarcaFacin } from "./loja-bloco";
 
 type Cart = Record<number, number>;
+
+/** Mesa e código que vêm no QR impresso na mesa. */
+function mesaDoQr(): { numero: number; codigo: string } | null {
+  const q = new URLSearchParams(window.location.search);
+  const numero = Number(q.get("mesa") ?? 0);
+  const codigo = (q.get("codigo") ?? "").trim();
+  if (!Number.isInteger(numero) || numero <= 0 || !codigo) return null;
+  return { numero, codigo };
+}
 
 function tenantFromPath(): string | undefined {
   const m = /^\/p\/([a-z0-9][a-z0-9_-]{0,63})/i.exec(window.location.pathname);
@@ -13,15 +27,15 @@ function tenantFromPath(): string | undefined {
 
 export function Cardapio(props: { slug?: string } = {}) {
   const tenant = props.slug || tenantFromPath();
+  const qr = mesaDoQr();
   const [passo, setPasso] = useState(1);
   const [loja, setLoja] = useState<Loja | null>(null);
   const [nomeLoja, setNomeLoja] = useState("");
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
-  const [mesas, setMesas] = useState<Mesa[]>([]);
   const [cart, setCart] = useState<Cart>({});
-  const [tipo, setTipo] = useState<"mesa" | "retirada">("mesa");
-  const [mesaNumero, setMesaNumero] = useState<number>(0);
+  const [tipo, setTipo] = useState<"mesa" | "retirada">(qr ? "mesa" : "retirada");
+  const mesaNumero = qr?.numero ?? 0;
   const [nome, setNome] = useState("");
   const [telefone, setTelefone] = useState("");
   const [obs, setObs] = useState("");
@@ -38,8 +52,6 @@ export function Cardapio(props: { slug?: string } = {}) {
     api<{ produtos: Produto[]; categorias: Categoria[] }>("GET", withTenant("/api/public/cardapio"), undefined, tenant)
       .then((d) => { setProdutos(d.produtos); setCategorias(d.categorias); })
       .catch((e) => setErro(mensagemErro(e)));
-    api<{ mesas: Mesa[] }>("GET", withTenant("/api/public/mesas"), undefined, tenant)
-      .then((d) => setMesas(d.mesas)).catch(() => {});
   }, []);
 
   const itensCart = Object.entries(cart)
@@ -70,8 +82,8 @@ export function Cardapio(props: { slug?: string } = {}) {
       setErro("Informe o nome.");
       return;
     }
-    if (tipo === "mesa" && !mesaNumero) {
-      setErro("Escolha a mesa.");
+    if (tipo === "mesa" && !qr) {
+      setErro("Para pedir na mesa, leia o QR code que está nela.");
       return;
     }
     setEnviando(true);
@@ -84,6 +96,7 @@ export function Cardapio(props: { slug?: string } = {}) {
           telefone,
           tipo,
           mesa_numero: tipo === "mesa" ? mesaNumero : undefined,
+          mesa_codigo: tipo === "mesa" ? qr?.codigo : undefined,
           observacoes: obs,
           itens: itensCart.map((i) => ({ produto_id: i.produto.id, quantidade: i.quantidade })),
         },
@@ -164,27 +177,22 @@ export function Cardapio(props: { slug?: string } = {}) {
         <>
           <h2 class="heading" style={{ marginTop: 24 }}>Onde entregar</h2>
           <div style={{ display: "grid", gap: 12, marginTop: 16 }}>
-            <button type="button" class={tipo === "mesa" ? "btn-primary" : "btn-secondary"}
-              onClick={() => setTipo("mesa")}>Na mesa</button>
+            {qr && (
+              <button type="button" class={tipo === "mesa" ? "btn-primary" : "btn-secondary"}
+                onClick={() => setTipo("mesa")}>Na mesa {qr.numero}</button>
+            )}
             <button type="button" class={tipo === "retirada" ? "btn-primary" : "btn-secondary"}
               onClick={() => setTipo("retirada")}>Retirada no balcão</button>
           </div>
-          {tipo === "mesa" && (
-            <div style={{ marginTop: 20 }}>
-              <label class="label" for="mesa">Mesa</label>
-              <select id="mesa" class="field" value={mesaNumero || ""}
-                onChange={(e) => setMesaNumero(Number((e.target as HTMLSelectElement).value))}>
-                <option value="">Escolha a mesa</option>
-                {mesas.map((m) => (
-                  <option key={m.id} value={m.numero}>Mesa {m.numero}</option>
-                ))}
-              </select>
-            </div>
+          {!qr && (
+            <p class="caption" style={{ marginTop: 12 }}>
+              Para pedir na mesa, leia o QR code que está nela.
+            </p>
           )}
           <div style={{ display: "grid", gap: 12, marginTop: 24 }}>
             <button type="button" class="btn-primary"
               onClick={() => {
-                if (tipo === "mesa" && !mesaNumero) { setErro("Escolha a mesa."); return; }
+                if (tipo === "mesa" && !qr) { setErro("Para pedir na mesa, leia o QR code que está nela."); return; }
                 setErro(""); setPasso(3);
               }}>
               Continuar

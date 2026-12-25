@@ -7,12 +7,15 @@ import { AsyncBody } from "./ui/async-body";
 import { ScreenHeader } from "./ui/screen";
 
 /**
- * PIN do bar para quem entrou pela conta (e-mail/Google): só logado, e só
- * quando ainda não há PIN. O PIN destrava a troca de senha esquecida.
+ * PIN do bar para quem entrou pela conta: só logado, com a senha da conta, e
+ * só quando ainda não há PIN (o PIN destrava a troca de senha esquecida, então
+ * o login sozinho não basta). PIN novo tem de 6 a 8 números. Criar o PIN faz
+ * os outros aparelhos entrarem de novo; este recebe o token novo.
  */
 function CriarPin() {
   const status = useResource<{ hasPin: boolean }>("/api/owner/status");
   const [pin, setPin] = useState("");
+  const [senha, setSenha] = useState("");
   const [falha, setFalha] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
@@ -25,9 +28,11 @@ function CriarPin() {
     setOk("");
     setBusy(true);
     try {
-      await api("POST", "/api/owner/setup", { pin });
-      setOk("PIN criado.");
+      const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/setup", { pin, senha_atual: senha });
+      if (res.token) setToken(res.token, res.tenant);
+      setOk("PIN criado. Os outros aparelhos precisam entrar de novo.");
       setPin("");
+      setSenha("");
       status.retry();
     } catch (err) {
       setFalha(mensagemErro(err));
@@ -40,11 +45,13 @@ function CriarPin() {
     <form onSubmit={criar} style={{ marginTop: 24 }}>
       <h2 class="heading">PIN do bar</h2>
       <p class="caption">Com o PIN, dá para entrar rápido no caixa e criar uma senha nova se você esquecer a sua.</p>
-      <label class="label" for="novo-pin" style={{ marginTop: 12 }}>PIN (4 a 8 números)</label>
+      <label class="label" for="senha-conta" style={{ marginTop: 12 }}>Senha da conta</label>
+      <input id="senha-conta" class="field" type="password" autoComplete="current-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
+      <label class="label" for="novo-pin" style={{ marginTop: 12 }}>PIN (6 a 8 números)</label>
       <input id="novo-pin" class="field" inputMode="numeric" autoComplete="off" value={pin} onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
       {falha && <p class="form-erro" role="alert">{falha}</p>}
       {ok && <p class="form-ok">{ok}</p>}
-      <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || pin.length < 4}>
+      <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || !senha || pin.length < 6}>
         {busy ? "Criando…" : "Criar PIN"}
       </button>
     </form>
@@ -92,11 +99,11 @@ function TrocarPin() {
       <p class="caption">Use o PIN atual ou a senha da conta. Se você não reconhece o PIN deste bar, troque com a senha.</p>
       <label class="label" for="pin-atual" style={{ marginTop: 12 }}>PIN atual ou senha da conta</label>
       <input id="pin-atual" class="field" type="password" autoComplete="current-password" value={atual} onInput={(e) => setAtual((e.target as HTMLInputElement).value)} />
-      <label class="label" for="pin-novo" style={{ marginTop: 12 }}>PIN novo (4 a 8 números)</label>
+      <label class="label" for="pin-novo" style={{ marginTop: 12 }}>PIN novo (6 a 8 números)</label>
       <input id="pin-novo" class="field" inputMode="numeric" autoComplete="off" value={novo} onInput={(e) => setNovo((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
       {falha && <p class="form-erro" role="alert">{falha}</p>}
       {ok && <p class="form-ok">{ok}</p>}
-      <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || !atual || novo.length < 4}>
+      <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || !atual || novo.length < 6}>
         {busy ? "Trocando…" : "Trocar PIN"}
       </button>
     </form>

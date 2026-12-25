@@ -62,9 +62,7 @@ export function LoginView(props: {
     setErro("");
     setBusy(true);
     try {
-      if (!props.hasPin) {
-        await api("POST", "/api/owner/setup", { pin });
-      }
+      // Sem PIN, não se cria por aqui: a dona cria em Ajustes, logada e com a senha.
       const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(login.token, login.tenant);
       props.onDone();
@@ -97,7 +95,7 @@ export function LoginView(props: {
     : modo === "recuperar"
       ? "Nova senha"
       : modo === "pin"
-        ? (props.hasPin ? "Entrar com PIN" : "Criar o PIN")
+        ? "Entrar com PIN"
         : "Entrar na conta";
 
   return (
@@ -106,7 +104,7 @@ export function LoginView(props: {
       <p class="kicker" style={{ marginTop: 10 }}>Cardápio, mesas e comandas</p>
       <h1 class="display" style={{ margin: "8px 0 0" }}>{nome || "Seu bar"}</h1>
       <p class="login-lead">
-        A conta é o e-mail e a senha. O PIN é a entrada rápida no celular, de 4 a 8 dígitos.
+        A conta é o e-mail e a senha. O PIN é a entrada rápida no celular, criado em Ajustes depois de entrar na conta.
       </p>
 
       {modo !== "cadastro" && modo !== "recuperar" && (
@@ -146,7 +144,7 @@ export function LoginView(props: {
           <p class="caption">
             {props.hasPin
               ? "Digite o PIN deste bar."
-              : "Ainda não há PIN. Escolha um agora. Só o resumo fica guardado, nunca o número."}
+              : "Este bar ainda não tem PIN. Entre com a conta e crie o PIN em Ajustes."}
           </p>
           <label class="label" for="pin" style={{ marginTop: 12 }}>PIN</label>
           <input
@@ -160,8 +158,8 @@ export function LoginView(props: {
             onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))}
           />
           {erro && <p class="form-erro" role="alert">{erro}</p>}
-          <button type="submit" class="btn-primary" style={{ marginTop: 16 }} disabled={busy || pin.length < 4}>
-            {busy ? "Entrando…" : props.hasPin ? "Entrar com PIN" : "Criar PIN e entrar"}
+          <button type="submit" class="btn-primary" style={{ marginTop: 16 }} disabled={busy || !props.hasPin || pin.length < 4}>
+            {busy ? "Entrando…" : "Entrar com PIN"}
           </button>
         </form>
       )}

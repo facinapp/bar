@@ -108,6 +108,10 @@ export interface Mesa {
   status: string;
   comanda_aberta?: string;
   comanda_total?: number;
+  /** Código do QR da mesa (só no painel do dono). */
+  codigo?: string;
+  /** Caminho do cardápio desta mesa para imprimir no QR. */
+  link_qr?: string;
 }
 
 export interface Pedido {
