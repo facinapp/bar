@@ -7,6 +7,7 @@
  */
 import { get, query, run } from "./db.ts";
 import { ensurePlgSchema } from "./lib/plg-schema.ts";
+import { CODIGO_MESA_TAMANHO, codigoAleatorio } from "./lib/identifiers.ts";
 
 /** [ordem, nome] */
 const CATEGORIAS: ReadonlyArray<readonly [number, string]> = [
@@ -78,8 +79,8 @@ async function seedCategoriasEProdutos(tenant: string): Promise<void> {
 async function seedMesas(tenant: string): Promise<void> {
   for (let n = 1; n <= 10; n++) {
     await run(
-      "INSERT INTO mesas (tenant_id, numero, status) VALUES (?, ?, 'livre')",
-      [tenant, n],
+      "INSERT INTO mesas (tenant_id, numero, status, codigo) VALUES (?, ?, 'livre', ?)",
+      [tenant, n, codigoAleatorio(CODIGO_MESA_TAMANHO)],
     );
   }
 }

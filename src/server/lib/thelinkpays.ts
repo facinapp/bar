@@ -29,6 +29,7 @@ export function configurarThelinkpays(env: Record<string, unknown> | undefined):
   if (chave === chaveAtual) return;
   chaveAtual = chave;
   cliente = null;
+  falhouEm.clear();
   if (!chave) return;
   try {
     cliente = createThelinkpays({ secret, baseUrl });
@@ -41,12 +42,26 @@ export function thelinkpaysLigado(): boolean {
   return cliente !== null;
 }
 
+/**
+ * Falha recente por tenant: com o thelinkpays fora do ar, cada visita ao
+ * cardápio de um bar pago chamava de novo (só a resposta boa ficava 60 s no
+ * SDK). A falha agora também fica 60 s, e nesse tempo o plano local vale.
+ */
+const FALHA_MS = 60 * 1000;
+const falhouEm = new Map<string, number>();
+
 /** Plano do tenant no thelinkpays, ou null quando desligado ou fora do ar. */
-export async function planoThelinkpays(tenant: string): Promise<ThelinkpaysPlan | null> {
+export async function planoThelinkpays(tenant: string, atualizar = false): Promise<ThelinkpaysPlan | null> {
   if (!cliente) return null;
+  const falha = falhouEm.get(tenant);
+  if (!atualizar && falha && Date.now() - falha < FALHA_MS) return null;
   try {
-    return await cliente.plan(tenant);
+    const plano = await cliente.plan(tenant);
+    falhouEm.delete(tenant);
+    return plano;
   } catch (err) {
+    falhouEm.set(tenant, Date.now());
+    if (falhouEm.size > 1000) falhouEm.delete(falhouEm.keys().next().value as string);
     const e = err as { status?: number; code?: string; message?: string };
     console.error("thelinkpays: plano indisponível", e.status ?? 0, e.code ?? "", e.message ?? "");
     return null;
@@ -75,7 +90,7 @@ async function linhaLocal(tenant: string): Promise<{ plano: string; origem: stri
  */
 export async function sincronizarPlano(tenant: string, atualizar = false): Promise<SincronizacaoPlano> {
   if (atualizar) cliente?.refresh(tenant);
-  const remoto = await planoThelinkpays(tenant);
+  const remoto = await planoThelinkpays(tenant, atualizar);
   try {
     if (remoto?.plan === "paid") {
       await run(`INSERT OR IGNORE INTO ${TABELA} (tenant_id) VALUES (?)`, [tenant]);

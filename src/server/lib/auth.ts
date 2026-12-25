@@ -15,7 +15,9 @@
  * este tenant no claim.
  */
 import { get, query, run } from "../db.ts";
-import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
+import {
+  signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, isValidPinNovo, generateJwtSecret,
+} from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
 export interface OwnerClaims {
@@ -23,7 +25,10 @@ export interface OwnerClaims {
   iss?: string;
 }
 
-export { isValidPin };
+export { isValidPin, isValidPinNovo };
+
+/** PIN novo (criar ou trocar): 6 a 8 dígitos. Os antigos de 4 seguem entrando. */
+const ERRO_PIN_NOVO = "PIN inválido. Use de 6 a 8 números.";
 
 interface OwnerAuthRow {
   pin_hash: string;
@@ -46,32 +51,33 @@ export async function ownerHasPin(_c: unknown, tenant: string): Promise<boolean>
 }
 
 /**
- * Primeiro PIN do tenant piloto (`default`), só numa instalação nova, quando
- * ainda não existe nenhuma linha em `owner_auth`. Bares de verdade nascem no
- * cadastro já com a linha criada, então nunca passam por aqui, e ninguém
- * "reserva" ou toma um bar criando um PIN para ele.
+ * Primeiro PIN do tenant piloto (`default`): só pelo suporte, com o
+ * segredo `FACIN_SUPORTE_TOKEN` no header `x-facin-suporte`, e só enquanto o
+ * piloto não tem linha em `owner_auth`. Sem o segredo, ninguém cria: antes,
+ * numa instalação sem nenhuma linha, o primeiro visitante criava o PIN do
+ * piloto. Bares de verdade nascem no cadastro já com a linha, então nunca
+ * passam por aqui, e ninguém "reserva" ou toma um bar criando um PIN para ele.
  */
-export async function podeCriarPrimeiroPin(tenant: string): Promise<boolean> {
-  if (tenant !== DEFAULT_TENANT) return false;
-  const any = await get<{ count: number }>("SELECT COUNT(*) as count FROM owner_auth").catch(() => null);
-  return (any?.count ?? 0) === 0;
+export async function podeCriarPrimeiroPin(tenant: string, suporteConfere: boolean): Promise<boolean> {
+  return tenant === DEFAULT_TENANT && suporteConfere;
 }
 
 /**
- * Cria o PIN do dono do piloto. `status` 404 quando o tenant não pode criar
- * PIN por aqui, 409 quando já existe acesso, 400 quando o PIN é inválido.
- * Nunca sobrescreve uma linha existente de `owner_auth`.
+ * Cria o PIN do dono do piloto (pelo suporte). `status` 404 quando o tenant
+ * não pode criar PIN por aqui, 409 quando já existe acesso, 400 quando o PIN
+ * é inválido. Nunca sobrescreve uma linha existente de `owner_auth`.
  */
 export async function setupOwnerPin(
   _c: unknown,
   tenant: string,
   pin: string,
+  suporteConfere = false,
 ): Promise<{ ok: boolean; status?: 400 | 404 | 409; error?: string }> {
-  if (await getOwnerAuth(tenant)) return { ok: false, status: 409, error: "O acesso deste bar já está criado — entre com o PIN ou com a conta." };
-  if (!(await podeCriarPrimeiroPin(tenant))) {
+  if (!(await podeCriarPrimeiroPin(tenant, suporteConfere))) {
     return { ok: false, status: 404, error: "Bar não encontrado. Para criar o seu, faça o cadastro com e-mail e senha." };
   }
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (await getOwnerAuth(tenant)) return { ok: false, status: 409, error: "O acesso deste bar já está criado — entre com o PIN ou com a conta." };
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const res = await run(
     "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)",
     [tenant, await hashPin(pin), generateJwtSecret()],
@@ -130,22 +136,48 @@ export async function requireOwnerStrict(
   return verifyOwner(c);
 }
 
+/** A senha confere com alguma conta (e-mail/senha) deste bar? */
+async function senhaDaContaConfere(tenant: string, senha: string): Promise<boolean> {
+  if (!senha) return false;
+  const contas = await query<{ senha_hash: string }>(
+    "SELECT senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''", [tenant],
+  );
+  for (const conta of contas) {
+    if (await verifyPin(senha, conta.senha_hash)) return true;
+  }
+  return false;
+}
+
 /**
- * PIN de um bar que entrou pela conta (e-mail/Google): só com o token do
- * dono, e só quando ainda não há PIN. Trocar um PIN existente pede o PIN
- * atual ou a senha (`trocarPinDoDono`, POST /api/owner/pin).
+ * PIN de um bar que entrou pela conta (e-mail/Google): com o token do dono E
+ * a senha da conta, e só quando ainda não há PIN. O token sozinho não basta:
+ * o PIN destrava o `/recuperar`, então um token vazado viraria a conta
+ * inteira. Bar sem senha de conta (só Google) não cria PIN por aqui.
+ * Troca o `jwt_secret` e devolve um token novo. Trocar um PIN existente pede
+ * o PIN atual ou a senha (`trocarPinDoDono`, POST /api/owner/pin).
  */
 export async function criarPinDaConta(
   tenant: string,
   pin: string,
-): Promise<{ ok: boolean; status?: 400 | 409; error?: string }> {
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  senhaAtual: string,
+): Promise<{ ok: true; token: string } | { ok: false; status: 400 | 401 | 403 | 409; error: string }> {
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
+  const temSenha = await get<{ id: number }>(
+    "SELECT id FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> '' LIMIT 1", [tenant],
+  );
+  if (!temSenha) {
+    return { ok: false, status: 403, error: "Para criar o PIN, a conta precisa de senha. Fale com o suporte." };
+  }
+  if (!(await senhaDaContaConfere(tenant, senhaAtual))) {
+    return { ok: false, status: 401, error: "Senha da conta incorreta." };
+  }
+  const segredo = generateJwtSecret();
   const res = await run(
-    "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ''",
-    [await hashPin(pin), tenant],
+    "UPDATE owner_auth SET pin_hash = ?, jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ''",
+    [await hashPin(pin), segredo, tenant],
   );
   if (!res.changes) return { ok: false, status: 409, error: "PIN já criado para este bar." };
-  return { ok: true };
+  return { ok: true, token: await signOwnerToken(segredo, tenant, 24 * 60 * 60) };
 }
 
 /**
@@ -157,19 +189,12 @@ export async function trocarPinDoDono(
   tenant: string,
   opts: { pinAtual: string; senhaAtual: string; pinNovo: string },
 ): Promise<{ ok: true; token: string } | { ok: false; status: 400 | 401; error: string }> {
-  if (!isValidPin(opts.pinNovo)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (!isValidPinNovo(opts.pinNovo)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const row = await getOwnerAuth(tenant);
   if (!row) return { ok: false, status: 401, error: "Login necessário." };
   let confere = false;
   if (opts.pinAtual && row.pin_hash) confere = await verifyPin(opts.pinAtual, row.pin_hash);
-  if (!confere && opts.senhaAtual) {
-    const contas = await query<{ senha_hash: string }>(
-      "SELECT senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''", [tenant],
-    );
-    for (const conta of contas) {
-      if (await verifyPin(opts.senhaAtual, conta.senha_hash)) { confere = true; break; }
-    }
-  }
+  if (!confere) confere = await senhaDaContaConfere(tenant, opts.senhaAtual);
   if (!confere) return { ok: false, status: 401, error: "PIN atual ou senha da conta incorretos." };
   const segredo = generateJwtSecret();
   await run(

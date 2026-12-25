@@ -29,6 +29,8 @@ import { listarRetorno } from "../lib/clientes.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { formatPhoneBR, isValidPhoneBR } from "../../shared/format.ts";
 import { retornoMessage, waMeLink } from "../../shared/mensagens.ts";
+import { CODIGO_MESA_TAMANHO, codigoAleatorio } from "../lib/identifiers.ts";
+import { pedidoDoSuporte } from "./thelinkpays.ts";
 import { lerPlano, MENSAGEM_RECURSO_PAGO, mesAtualIntervalo, relatorioPeriodo } from "../lib/plg.ts";
 
 export const ownerRoutes = new Hono();
@@ -39,26 +41,31 @@ ownerRoutes.get("/api/owner/status", async (c) => {
   return c.json({ hasPin, tenant });
 });
 
-// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Um bar cadastrado só cria o PIN já logado na conta, e
-// nunca troca um PIN que já existe.
+// Com token, cria o PIN de um bar que entrou pela conta: pede também a
+// senha da conta (o token sozinho não cria PIN) e conta no limite do PIN.
+// Sem token, só o suporte (header `x-facin-suporte`) cria o primeiro PIN do
+// piloto (`default`); qualquer outro pedido dá 404. Nunca troca um PIN que
+// já existe.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const body = await c.req.json().catch(() => null) as { pin?: string; senha_atual?: string } | null;
   const pin = String(body?.pin ?? "");
   if (await requireOwnerStrict(c as never)) {
-    const result = await criarPinDaConta(tenant, pin);
-    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-    return c.json({ ok: true });
+    const chaveConta = `pin:${tenant}`;
+    const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    const result = await criarPinDaConta(tenant, pin, String(body?.senha_atual ?? ""));
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    await limparTentativas(chaveConta);
+    return c.json({ ok: true, token: result.token, tenant });
   }
+  const suporte = pedidoDoSuporte(c);
+  if (!suporte) return c.json({ error: "Bar não encontrado. Para criar o seu, faça o cadastro com e-mail e senha." }, 404);
   if (await ownerHasPin(c, tenant)) {
     return c.json({ error: "PIN já criado para este bar — entre com o PIN." }, 409);
   }
-  const result = await setupOwnerPin(c, tenant, pin);
-  if (!result.ok) {
-    if (result.status === 409) return c.json({ error: "Entre com a conta do bar para criar o PIN." }, 401);
-    return c.json({ error: result.error }, result.status ?? 400);
-  }
+  const result = await setupOwnerPin(c, tenant, pin, suporte);
+  if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
   return c.json({ ok: true });
 });
 
@@ -230,17 +237,57 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
 
 /* ---------- mesas ---------- */
 
+/**
+ * Cada mesa tem um código aleatório que vai no QR dela
+ * (`/p/<bar>?mesa=<n>&codigo=<código>`): o pedido público só lança na
+ * comanda da mesa com esse código. Mesa sem código (de antes da migração)
+ * ganha um aqui. `link_qr` é o caminho que o painel mostra para imprimir.
+ */
 ownerRoutes.get("/api/owner/mesas", async (c) => {
   if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
-  const mesas = await query(
+  const semCodigo = await query<{ id: number }>(
+    "SELECT id FROM mesas WHERE tenant_id = ? AND codigo = ''", [tenant],
+  );
+  for (const m of semCodigo) {
+    await run(
+      "UPDATE mesas SET codigo = ? WHERE id = ? AND tenant_id = ? AND codigo = ''",
+      [codigoAleatorio(CODIGO_MESA_TAMANHO), m.id, tenant],
+    );
+  }
+  const mesas = await query<Record<string, unknown>>(
     `SELECT m.*,
        (SELECT identifier FROM comandas co WHERE co.tenant_id = m.tenant_id AND co.mesa_id = m.id AND co.status = 'aberta' LIMIT 1) as comanda_aberta,
        (SELECT total FROM comandas co WHERE co.tenant_id = m.tenant_id AND co.mesa_id = m.id AND co.status = 'aberta' LIMIT 1) as comanda_total
      FROM mesas m WHERE m.tenant_id = ? ORDER BY m.numero`,
     [tenant],
   );
-  return c.json({ mesas });
+  const base = `/p/${encodeURIComponent(tenant)}`;
+  return c.json({
+    mesas: mesas.map((m) => ({
+      ...m,
+      link_qr: `${base}?mesa=${m.numero}&codigo=${encodeURIComponent(String(m.codigo ?? ""))}`,
+    })),
+  });
+});
+
+/**
+ * Código novo para a mesa (QR fotografado ou levado embora): o QR antigo
+ * para de lançar pedido na hora. O dono imprime o novo.
+ */
+ownerRoutes.post("/api/owner/mesas/:id/codigo", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Mesa inválida." }, 400);
+  const codigo = codigoAleatorio(CODIGO_MESA_TAMANHO);
+  const res = await run("UPDATE mesas SET codigo = ? WHERE id = ? AND tenant_id = ?", [codigo, id, tenant]);
+  if (!res.changes) return c.json({ error: "Mesa não encontrada." }, 404);
+  const mesa = await get<{ numero: number }>("SELECT numero FROM mesas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+  return c.json({
+    ok: true, codigo,
+    link_qr: `/p/${encodeURIComponent(tenant)}?mesa=${mesa?.numero ?? 0}&codigo=${encodeURIComponent(codigo)}`,
+  });
 });
 
 /* ---------- comandas ---------- */

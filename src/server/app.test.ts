@@ -42,12 +42,15 @@ test("API: seed do piloto carrega cardápio, mesas e atendentes", async () => {
   assert.equal(loja.body.nome, "Bar Piloto");
 });
 
-test("API: pedido público por mesa cria PED-N, abre comanda e baixa estoque", async () => {
-  const { req } = await setup();
+test("API: pedido público por mesa (com o código do QR) cria PED-N-XXXXXX, abre comanda e baixa estoque", async () => {
+  const { req, codigoMesa } = await setup();
   const stockAntes = await estoqueDe(req, 1);
-  const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+  // Sem o código do QR da mesa, nada vai para a mesa.
+  const semCodigo = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+  assert.equal(semCodigo.res.status, 403);
+  const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ mesa_codigo: await codigoMesa(3) }) });
   assert.equal(res.status, 201);
-  assert.equal(body.identifier, "PED-1");
+  assert.match(body.identifier, /^PED-1-[2-9A-HJ-NP-Z]{6}$/);
   assert.equal(body.pedido.status, "recebido");
   assert.equal(body.total, 32 + 12 * 2);
   const comandas = await req("/api/owner/comandas?status=aberta");
@@ -150,8 +153,8 @@ test("API: estoque nunca fica negativo; cancelamento devolve", async () => {
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req, call } = await setup();
-  const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+  const { req, call, codigoMesa } = await setup();
+  const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ mesa_codigo: await codigoMesa(3) }) });
   assert.equal(created.res.status, 201);
   const mine = await req("/api/owner/pedidos");
   assert.ok(mine.body.pedidos.length >= 1);

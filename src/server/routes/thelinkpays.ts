@@ -20,7 +20,7 @@ thelinkpaysRoutes.on(["POST", "PUT", "PATCH"], ["/api/owner/plano", "/api/owner/
 });
 
 /** Comparação em tempo constante para o segredo do suporte. */
-function segredoConfere(esperado: string, recebido: string): boolean {
+export function segredoConfere(esperado: string, recebido: string): boolean {
   const a = new TextEncoder().encode(esperado);
   const b = new TextEncoder().encode(recebido);
   let diff = a.length ^ b.length;
@@ -34,6 +34,14 @@ function segredoConfere(esperado: string, recebido: string): boolean {
  * sem o segredo configurado no Worker, a rota fica desligada (503).
  * O bar vem de `?tenant=` ou `x-facin-tenant` e precisa existir.
  */
+/** O pedido traz o segredo do suporte (`x-facin-suporte` = FACIN_SUPORTE_TOKEN)? Sem segredo no Worker, nunca. */
+export function pedidoDoSuporte(c: { env?: unknown; req: { header(nome: string): string | undefined } }): boolean {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return false;
+  return segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "");
+}
+
 thelinkpaysRoutes.post("/api/suporte/plano", async (c) => {
   const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
   const esperado = typeof segredo === "string" ? segredo : "";

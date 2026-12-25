@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS mesas (
   tenant_id TEXT NOT NULL DEFAULT 'default',
   numero INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'livre',
+  -- Código aleatório do QR da mesa: o pedido público só lança na mesa com ele.
+  codigo TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );

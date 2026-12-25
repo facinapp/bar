@@ -10,10 +10,14 @@ import { nextPedidoIdentifier, nextComandaIdentifier } from "./lib/identifiers.t
 // alcança os dados de outro bar. Aqui o pedido vai SEM token automático:
 // cada chamada leva só o que o teste passa (comoDono só quando pedido).
 
+/** Segredo do suporte nos testes: só ele cria o PIN do piloto. */
+const SUPORTE = "suporte-seguranca-0123456789";
+const COMO_SUPORTE = { "x-facin-suporte": SUPORTE };
+
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: SUPORTE, ...envExtra };
   const req = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await app.request(path, {
       method,
@@ -38,6 +42,19 @@ async function criarBar(req: ReturnType<typeof setup>["req"], nome: string) {
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const tenant = r.body.tenant as string;
   return { tenant, email, auth: { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": tenant } };
+}
+
+/**
+ * A dona logada cria o PIN: com o token E a senha da conta. Criar o PIN
+ * troca o segredo do bar, então `loja.auth` passa a levar o token novo.
+ */
+async function criarPin(
+  req: ReturnType<typeof setup>["req"], loja: Awaited<ReturnType<typeof criarBar>>, pin: string,
+) {
+  const r = await req("POST", "/api/owner/setup", { pin, senha_atual: "senha123" }, loja.auth);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  loja.auth = { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": loja.tenant };
+  return r;
 }
 
 function jwtSemAssinatura(payload: Record<string, unknown>): string {
@@ -67,8 +84,11 @@ test("setup: PIN de outro bar dá 404; bar cadastrado sem token não ganha PIN",
   const naoExiste = await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-tenant": "bar-alheio" });
   assert.equal(naoExiste.status, 404);
   const vitima = await criarBar(req, "Bar Alvo");
-  const ataque = await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
-  assert.equal(ataque.status, 401);
+  const ataque = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-tenant": vitima.tenant });
+  assert.equal(ataque.status, 404);
+  // Nem com o segredo do suporte: o setup sem token só serve ao piloto.
+  const suporteNoBar = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-tenant": vitima.tenant, ...COMO_SUPORTE });
+  assert.equal(suporteNoBar.status, 404);
   const row = sqlite.prepare("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?").get(vitima.tenant) as { pin_hash: string };
   assert.equal(row.pin_hash, "", "o PIN do bar foi criado sem login");
   const login = await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
@@ -76,9 +96,9 @@ test("setup: PIN de outro bar dá 404; bar cadastrado sem token não ganha PIN",
   // Com algum dono já no banco, o piloto `default` também não cria PIN sem token.
   const piloto = await req("POST", "/api/owner/setup", { pin: "1234" });
   assert.equal(piloto.status, 404);
-  // Logada, a dona cria o PIN, uma vez só.
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "1357" }, vitima.auth)).status, 200);
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "9999" }, vitima.auth)).status, 409);
+  // Logada e com a senha, a dona cria o PIN, uma vez só.
+  await criarPin(req, vitima, "135790");
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "999999", senha_atual: "senha123" }, vitima.auth)).status, 409);
 });
 
 test("guarda: sem token é 401 mesmo sem PIN; token de outro bar também", async () => {
@@ -95,12 +115,12 @@ test("guarda: sem token é 401 mesmo sem PIN; token de outro bar também", async
 
 test("limite: 5 PINs errados bloqueiam o 6º, até o certo; senha e cadastro também", async () => {
   const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, COMO_SUPORTE)).status, 200);
   for (let i = 0; i < 5; i++) {
-    const r = await req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": "203.0.113.9" });
+    const r = await req("POST", "/api/owner/login", { pin: "111111" }, { "cf-connecting-ip": "203.0.113.9" });
     assert.equal(r.status, 401);
   }
-  const bloqueado = await req("POST", "/api/owner/login", { pin: "2468" }, { "cf-connecting-ip": "203.0.113.10" });
+  const bloqueado = await req("POST", "/api/owner/login", { pin: "246813" }, { "cf-connecting-ip": "203.0.113.10" });
   assert.equal(bloqueado.status, 429);
 
   const loja = await criarBar(req, "Bar Senha");
@@ -121,11 +141,11 @@ test("recuperar: o PIN de um bar não troca a senha de outro; erros têm limite"
   const { req } = setup();
   const atacante = await criarBar(req, "Bar do Atacante");
   const vitima = await criarBar(req, "Bar da Vítima");
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "1111" }, atacante.auth)).status, 200);
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "8642" }, vitima.auth)).status, 200);
+  await criarPin(req, atacante, "111111");
+  await criarPin(req, vitima, "864213");
   // E-mail da vítima com o PIN do bar do atacante, pedido no bar do atacante.
   const cruzado = await req("POST", "/api/auth/recuperar",
-    { email: vitima.email, pin: "1111", senha: "tomada1" }, { "x-facin-tenant": atacante.tenant });
+    { email: vitima.email, pin: "111111", senha: "tomada1" }, { "x-facin-tenant": atacante.tenant });
   assert.equal(cruzado.status, 401);
   assert.equal(cruzado.body.token, undefined);
   assert.equal((await req("POST", "/api/auth/login", { email: vitima.email, senha: "senha123" })).status, 200);
@@ -134,11 +154,11 @@ test("recuperar: o PIN de um bar não troca a senha de outro; erros têm limite"
   // Força bruta do PIN pela recuperação: o 6º pedido é 429, mesmo com o PIN certo.
   for (let i = 0; i < 4; i++) {
     const r = await req("POST", "/api/auth/recuperar",
-      { email: vitima.email, pin: `000${i}`, senha: "tomada1" }, { "cf-connecting-ip": `203.0.113.${100 + i}` });
+      { email: vitima.email, pin: `00000${i}`, senha: "tomada1" }, { "cf-connecting-ip": `203.0.113.${100 + i}` });
     assert.equal(r.status, 401);
   }
   const bloqueado = await req("POST", "/api/auth/recuperar",
-    { email: vitima.email, pin: "8642", senha: "nova1234" }, { "cf-connecting-ip": "203.0.113.200" });
+    { email: vitima.email, pin: "864213", senha: "nova1234" }, { "cf-connecting-ip": "203.0.113.200" });
   assert.equal(bloqueado.status, 429);
 });
 
@@ -350,9 +370,9 @@ test("cadastro: dois ao mesmo tempo com o mesmo e-mail, só um entra", async () 
 
 test("limite: 30 PINs errados em paralelo, no máximo 5 passam do limite", async () => {
   const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, COMO_SUPORTE)).status, 200);
   const r = await Promise.all(Array.from({ length: 30 }, (_, i) =>
-    req("POST", "/api/owner/login", { pin: String(1000 + i) }, { "cf-connecting-ip": `203.0.113.${i + 1}` })));
+    req("POST", "/api/owner/login", { pin: String(100000 + i) }, { "cf-connecting-ip": `203.0.113.${i + 1}` })));
   const naoBarrados = r.filter((x) => x.status !== 429).length;
   assert.ok(naoBarrados <= 5, `${naoBarrados} tentativas passaram`);
 });
@@ -391,8 +411,8 @@ test("google: conta achada pelo sub; primeira entrada cria o bar", async (t) => 
 test("recuperar: senha nova derruba os tokens antigos", async () => {
   const { req } = setup();
   const loja = await criarBar(req, "Bar Token");
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "8642" }, loja.auth)).status, 200);
-  const r = await req("POST", "/api/auth/recuperar", { email: loja.email, pin: "8642", senha: "nova1234" });
+  await criarPin(req, loja, "864213");
+  const r = await req("POST", "/api/auth/recuperar", { email: loja.email, pin: "864213", senha: "nova1234" });
   assert.equal(r.status, 200);
   assert.equal((await req("GET", "/api/owner/resumo", undefined, loja.auth)).status, 401, "token antigo ainda vale");
   const novo = { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": loja.tenant };
@@ -404,20 +424,23 @@ test("pin: trocar pede o PIN atual ou a senha; derruba tokens antigos", async ()
   const loja = await criarBar(req, "Bar Pin");
   // PIN plantado pelo setup aberto antigo: a dona não o conhece.
   sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run("hash-que-ninguem-sabe", loja.tenant);
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "1111" }, loja.auth)).status, 409);
-  const semNada = await req("POST", "/api/owner/pin", { pin_novo: "1111" }, loja.auth);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "111111", senha_atual: "senha123" }, loja.auth)).status, 409);
+  const semNada = await req("POST", "/api/owner/pin", { pin_novo: "111111" }, loja.auth);
   assert.equal(semNada.status, 401);
-  const pinErrado = await req("POST", "/api/owner/pin", { pin_atual: "0000", pin_novo: "1111" }, loja.auth);
+  const pinErrado = await req("POST", "/api/owner/pin", { pin_atual: "000000", pin_novo: "111111" }, loja.auth);
   assert.equal(pinErrado.status, 401);
-  const semToken = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "1111" }, { "x-facin-tenant": loja.tenant });
+  const semToken = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "111111" }, { "x-facin-tenant": loja.tenant });
   assert.equal(semToken.status, 401);
-  const comSenha = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "1111" }, loja.auth);
+  // PIN novo de 4 dígitos é recusado, mesmo com a senha certa.
+  const curto = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "1111" }, loja.auth);
+  assert.equal(curto.status, 400);
+  const comSenha = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "111111" }, loja.auth);
   assert.equal(comSenha.status, 200, JSON.stringify(comSenha.body));
   assert.equal((await req("GET", "/api/owner/resumo", undefined, loja.auth)).status, 401, "token antigo ainda vale");
   const novo = { authorization: `Bearer ${comSenha.body.token}`, "x-facin-tenant": loja.tenant };
-  const comPin = await req("POST", "/api/owner/pin", { pin_atual: "1111", pin_novo: "2222" }, novo);
+  const comPin = await req("POST", "/api/owner/pin", { pin_atual: "111111", pin_novo: "222222" }, novo);
   assert.equal(comPin.status, 200);
-  const login = await req("POST", "/api/owner/login", { pin: "2222" }, { "x-facin-tenant": loja.tenant });
+  const login = await req("POST", "/api/owner/login", { pin: "222222" }, { "x-facin-tenant": loja.tenant });
   assert.equal(login.status, 200);
 });
 
@@ -456,6 +479,9 @@ test("público: pedido tem limite por IP, teto de itens e não troca o nome do c
   assert.equal(muito.status, 400);
   const linhas = await req("POST", url, pedido({ itens: Array.from({ length: 21 }, () => ({ produto_id: produto.id, quantidade: 1 })) }), ip);
   assert.equal(linhas.status, 400);
+  // O mesmo produto em várias linhas soma (antes, 20 linhas de 20 = 400 unidades).
+  const repetido = await req("POST", url, pedido({ itens: [{ produto_id: produto.id, quantidade: 15 }, { produto_id: produto.id, quantidade: 15 }] }), ip);
+  assert.equal(repetido.status, 400);
   const ok = await req("POST", url, pedido(), ip);
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
   const nome = sqlite.prepare("SELECT name FROM clientes WHERE tenant_id = ? AND phone = '(81) 97777-6666'").get(loja.tenant) as { name: string };
@@ -463,35 +489,56 @@ test("público: pedido tem limite por IP, teto de itens e não troca o nome do c
   const obs = sqlite.prepare("SELECT observacoes FROM pedidos WHERE tenant_id = ? ORDER BY id DESC LIMIT 1").get(loja.tenant) as { observacoes: string };
   assert.ok(obs.observacoes.length <= 300);
   assert.equal(ok.body.pedido.cliente_id, undefined);
-  // Contando os 3 acima, o 11º pedido do mesmo IP na hora é barrado.
+  // Erro de formulário não conta: 40 pedidos sem telefone não travam ninguém.
+  for (let i = 0; i < 40; i++) {
+    assert.equal((await req("POST", url, pedido({ telefone: "123" }), ip)).status, 400);
+  }
+  // LIMITE_PUBLICO: 30 pedidos válidos por hora por IP em cada bar; o 31º é barrado.
   const resto = [];
-  for (let i = 0; i < 7; i++) resto.push((await req("POST", url, pedido(), ip)).status);
+  for (let i = 0; i < 29; i++) resto.push((await req("POST", url, pedido(), ip)).status);
   assert.ok(resto.every((s) => s === 201), resto.join(","));
   assert.equal((await req("POST", url, pedido(), ip)).status, 429);
   // Outro IP segue pedindo (sem trava de bar inteiro por fora).
   assert.equal((await req("POST", url, pedido(), { "cf-connecting-ip": "192.0.2.78" })).status, 201);
+  // Outro bar, mesmo IP: a chave leva o bar.
+  const outro = await criarBar(req, "Bar Vizinho");
+  const produtoOutro = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(outro.tenant) as { id: number };
+  assert.equal((await req("POST", `/api/public/pedidos?tenant=${outro.tenant}`, pedido({ itens: [{ produto_id: produtoOutro.id, quantidade: 1 }] }), ip)).status, 201);
 });
 
 test("público: rajada paralela de pedidos não passa do limite", async () => {
   const { req, sqlite } = setup();
   const loja = await criarBar(req, "Bar Rajada");
   const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number };
-  const r = await Promise.all(Array.from({ length: 30 }, () => req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, {
+  const r = await Promise.all(Array.from({ length: 45 }, () => req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, {
     nome: "Rajada", telefone: "(81) 92222-3333", tipo: "retirada", itens: [{ produto_id: produto.id, quantidade: 1 }],
   }, { "cf-connecting-ip": "192.0.2.90" })));
-  assert.ok(r.filter((x) => x.status === 201).length <= 10);
+  const aceitos = r.filter((x) => x.status === 201).length;
+  assert.ok(aceitos <= 30, `${aceitos} pedidos passaram`);
+  assert.ok(r.some((x) => x.status === 429));
 });
 
-test("público: consulta de pedido tem limite por IP", async () => {
+test("público: consulta de pedido tem limite por bar e IP; código antigo não é aceito", async () => {
   const { req } = setup();
   const loja = await criarBar(req, "Bar Consulta");
+  const outro = await criarBar(req, "Bar Consulta Dois");
   const ip = { "cf-connecting-ip": "192.0.2.120" };
-  for (let i = 0; i < 10; i++) {
-    const r = await req("GET", `/api/public/meus-pedidos?tenant=${loja.tenant}&identificador=PED-${i}&telefone=(81) 98888-7777`, undefined, ip);
+  const url = (tenant: string, codigo: string) =>
+    `/api/public/meus-pedidos?tenant=${tenant}&identificador=${codigo}&telefone=(81) 98888-7777`;
+  // Código antigo (só número): recusado com aviso para falar com o bar, e não conta.
+  for (let i = 0; i < 25; i++) {
+    const antigo = await req("GET", url(loja.tenant, `PED-${i}`), undefined, ip);
+    assert.equal(antigo.status, 400);
+  }
+  assert.match((await req("GET", url(loja.tenant, "PED-1"), undefined, ip)).body.error, /fale com o bar/);
+  // LIMITE_CONSULTA: 20 em 15 min por bar e IP.
+  for (let i = 0; i < 20; i++) {
+    const r = await req("GET", url(loja.tenant, `PED-${i}-ABCDEF`), undefined, ip);
     assert.equal(r.status, 200);
   }
-  const bloqueado = await req("GET", `/api/public/meus-pedidos?tenant=${loja.tenant}&identificador=PED-99&telefone=(81) 98888-7777`, undefined, ip);
-  assert.equal(bloqueado.status, 429);
+  assert.equal((await req("GET", url(loja.tenant, "PED-99-ABCDEF"), undefined, ip)).status, 429);
+  // A chave é por bar: o mesmo IP segue consultando em outro bar.
+  assert.equal((await req("GET", url(outro.tenant, "PED-99-ABCDEF"), undefined, ip)).status, 200);
 });
 
 test("público: com o grátis bloqueado, retirada também para (teto não é burlado)", async () => {

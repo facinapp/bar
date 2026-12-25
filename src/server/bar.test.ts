@@ -41,11 +41,12 @@ test("bar: PIN hash e token HMAC do dono", async () => {
 });
 
 test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
-  const { req } = await setup();
+  const { req, codigoMesa } = await setup();
+  const mesa_codigo = await codigoMesa(5);
   const a = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
-      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5,
+      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5, mesa_codigo,
       itens: [{ produto_id: 1, quantidade: 1 }],
     }),
   });
@@ -53,7 +54,7 @@ test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
   const b = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
-      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5,
+      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5, mesa_codigo,
       itens: [{ produto_id: 4, quantidade: 1 }],
     }),
   });

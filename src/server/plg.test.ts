@@ -162,6 +162,7 @@ test("plg: teto abre carência sem bloquear; fim da carência só trava criaçã
       telefone: "(81) 99999-0001",
       tipo: "mesa",
       mesa_numero: nova.numero,
+      mesa_codigo: nova.codigo,
       itens: [{ produto_id: cardapio.body.produtos[0].id, quantidade: 1 }],
     }),
   });

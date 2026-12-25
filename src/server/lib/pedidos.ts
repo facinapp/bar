@@ -102,8 +102,16 @@ export async function criarPedidoPublico(opts: {
   itens: ItemInput[];
   tipo: "mesa" | "retirada";
   mesa_numero?: number;
+  /** Código da mesa que vem no QR dela (`mesas.codigo`). Sem ele, nada vai para a mesa. */
+  mesa_codigo?: string;
   observacoes?: string;
-}): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number }> {
+  /**
+   * Roda depois de conferir o pedido inteiro e antes de gravar qualquer
+   * linha (o limite público só conta pedido válido). Devolve um erro para
+   * parar, ou null para seguir.
+   */
+  antesDeGravar?: () => Promise<{ error: string; status: number } | null>;
+}): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number; codigoMesaErrado?: boolean }> {
   // Confere tudo (nome, telefone, itens, mesa) antes de gravar qualquer linha.
   const name = opts.nome.trim();
   if (name.length < 2) return { ok: false, error: "Informe o nome.", status: 400 };
@@ -117,16 +125,29 @@ export async function criarPedidoPublico(opts: {
   if (opts.tipo === "mesa") {
     const numero = Number(opts.mesa_numero ?? 0);
     if (!Number.isInteger(numero) || numero <= 0) return { ok: false, error: "Informe a mesa.", status: 400 };
-    const mesa = await get<{ id: number; status: string }>(
-      "SELECT id, status FROM mesas WHERE tenant_id = ? AND numero = ?",
+    const mesa = await get<{ id: number; status: string; codigo: string }>(
+      "SELECT id, status, codigo FROM mesas WHERE tenant_id = ? AND numero = ?",
       [opts.tenant, numero],
     );
     if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 400 };
+    // Só quem leu o QR da mesa lança nela: o número sozinho não abre nem
+    // aumenta a comanda de ninguém.
+    const codigo = String(opts.mesa_codigo ?? "").trim().toUpperCase();
+    if (!mesa.codigo || !codigo || codigo !== mesa.codigo) {
+      return {
+        ok: false, status: 403, codigoMesaErrado: true,
+        error: "Para pedir na mesa, leia o QR code que está nela. Ou chame alguém da casa.",
+      };
+    }
     mesaId = mesa.id;
     comandaAberta = await get<{ id: number }>(
       "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
       [opts.tenant, mesaId],
     );
+  }
+  if (opts.antesDeGravar) {
+    const parar = await opts.antesDeGravar();
+    if (parar) return { ok: false, error: parar.error, status: parar.status };
   }
   // Comanda nova ou retirada contam no teto do grátis: com o bar bloqueado,
   // o pedido público não vira um jeito de vender por fora do teto.
@@ -165,7 +186,7 @@ export async function criarPedidoPublico(opts: {
   }
 
   const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
-  const identifier = await nextPedidoIdentifier();
+  const identifier = await nextPedidoIdentifier({ publico: true });
   const res = await run(
     `INSERT INTO pedidos
      (tenant_id, identifier, comanda_id, mesa_id, cliente_id, tipo, status, total, observacoes, origem)

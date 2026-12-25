@@ -34,19 +34,29 @@ test("producao: token de conta abre rota de dono; PIN só com a conta", async ()
   const cruzado = await call("/api/owner/resumo", undefined, dono(token, outro.body.tenant as string));
   assert.ok(cruzado.res.status === 401 || cruzado.res.status === 403);
 
+  // Sem token (e sem o segredo do suporte), setup de bar cadastrado: 404.
   const pinAnonimo = await call("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432109" }),
   }, { "x-facin-tenant": tenant });
-  assert.equal(pinAnonimo.res.status, 401);
+  assert.equal(pinAnonimo.res.status, 404);
+  // O token sozinho não cria PIN: pede a senha da conta.
+  const soToken = await call("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin: "432109" }),
+  }, dono(token, tenant));
+  assert.equal(soToken.res.status, 401);
   const pinSetup = await call("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432109", senha_atual: "senha123" }),
   }, dono(token, tenant));
   assert.equal(pinSetup.res.status, 200, JSON.stringify(pinSetup.body));
+  // Criar o PIN troca o segredo: o token de antes sai, o novo vale.
+  assert.equal((await call("/api/owner/resumo", undefined, dono(token, tenant))).res.status, 401);
+  assert.equal((await call("/api/owner/resumo", undefined, dono(pinSetup.body.token as string, tenant))).res.status, 200);
   const pinLogin = await call("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432109" }),
   }, { "x-facin-tenant": tenant });
   assert.equal(pinLogin.res.status, 200);
   const porPin = await call("/api/owner/resumo", undefined, dono(pinLogin.body.token as string, tenant));
@@ -105,17 +115,17 @@ test("producao: recuperar senha com e-mail e PIN", async () => {
   const tenant = cad.body.tenant as string;
   const pin = await call("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
+    body: JSON.stringify({ pin: "246813", senha_atual: "senha123" }),
   }, dono(cad.body.token as string, tenant));
   assert.equal(pin.res.status, 200);
   const ruim = await call("/api/auth/recuperar", {
     method: "POST",
-    body: JSON.stringify({ email: "recuperar@bar.com", pin: "0000", senha: "nova123" }),
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "000000", senha: "nova123" }),
   });
   assert.equal(ruim.res.status, 401);
   const ok = await call("/api/auth/recuperar", {
     method: "POST",
-    body: JSON.stringify({ email: "recuperar@bar.com", pin: "2468", senha: "nova123" }),
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "246813", senha: "nova123" }),
   });
   assert.equal(ok.res.status, 200);
   assert.equal(ok.body.tenant, tenant);

@@ -16,6 +16,9 @@
 --    pelo modo piloto) ganha a linha: as rotas públicas respondem 404 para
 --    bar sem linha em `tenants`, e a troca de endereço e o cadastro nunca
 --    tomam um endereço que tem dono. O piloto `default` não precisa dela.
+--  - Código aleatório por mesa (vai no QR): o pedido público só lança na
+--    comanda da mesa cujo código veio no QR. Os QR antigos (só o número)
+--    param de lançar na mesa; o dono imprime os novos em Mesas.
 --
 -- Antes de aplicar, conferir (só leitura):
 --   SELECT tenant_id FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
@@ -28,3 +31,5 @@ CREATE TABLE IF NOT EXISTS tentativas_login (chave TEXT PRIMARY KEY, tentativas 
 CREATE TABLE IF NOT EXISTS slugs_aposentados (slug TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT (datetime('now')));
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, '', '' FROM owner_auth WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT DISTINCT tenant_id, '', '' FROM tenant_contas WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
+ALTER TABLE mesas ADD COLUMN codigo TEXT NOT NULL DEFAULT '';
+UPDATE mesas SET codigo = upper(hex(randomblob(5))) WHERE codigo = '';

@@ -34,6 +34,7 @@ import {
 } from "../core/limite.ts";
 import { requireOwner } from "../lib/auth.ts";
 import { lerPlano } from "../lib/plg.ts";
+import { sincronizarPlano, thelinkpaysLigado } from "../lib/thelinkpays.ts";
 import { seedTenant } from "../seed.ts";
 import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 
@@ -168,8 +169,6 @@ async function trocarSegredo(tenant: string): Promise<string> {
 }
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; nome_bar?: string; nome_estudio?: string;
   } | null;
@@ -179,6 +178,10 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
   if (nomeBar.length < 2) return c.json({ error: "Informe o nome do bar." }, 400);
+  // Conta só o cadastro com o formulário certo: erro de digitação não bloqueia
+  // quem está atrás do mesmo IP.
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const { tenant, created } = await criarBarParaEmail(email, nomeBar);
   // E-mail já cadastrado (ou cadastro simultâneo): nunca grava senha nem
   // emite token de uma conta que já existe.
@@ -261,7 +264,8 @@ authRoutes.post("/api/auth/recuperar", async (c) => {
 });
 
 /**
- * Google: a conta é achada só pelo `google_sub`. O e-mail sozinho nunca
+ * Google: a conta é achada só pelo `google_sub`, e o e-mail verificado do
+ * token tem de ser o e-mail da conta (id plantado → 409). O e-mail sozinho nunca
  * liga nem entra: quem se cadastrou antes com o e-mail de outra pessoa (o
  * cadastro não confirma o e-mail) não recebe o login Google dela. E-mail
  * com conta de senha e sem Google → 409, entrar com a senha. A única ligação
@@ -277,10 +281,16 @@ authRoutes.post("/api/auth/google", async (c) => {
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
   const email = claims.email.trim().toLowerCase();
-  const peloSub = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+  const peloSub = await get<{ tenant_id: string; email: string }>(
+    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   );
   if (peloSub) {
+    // O código antigo gravava o google_sub de um token sem assinatura em
+    // qualquer conta: um id plantado antes do deploy não entra na conta de
+    // outra pessoa, porque o e-mail verificado tem de ser o da conta.
+    if (String(peloSub.email ?? "").trim().toLowerCase() !== email) {
+      return c.json({ error: "Esta conta Google não é a do e-mail cadastrado. Entre com o e-mail e a senha." }, 409);
+    }
     const token = await issueToken(peloSub.tenant_id);
     return c.json({ ok: true, token, tenant: peloSub.tenant_id });
   }
@@ -329,6 +339,9 @@ authRoutes.post("/api/auth/slug", async (c) => {
   if (atual.slug_trocado_em) {
     return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
   }
+  // Quem pagou e ainda não voltou ao painel: confere no thelinkpays antes,
+  // para a assinatura não ficar no endereço antigo.
+  if (thelinkpaysLigado()) await sincronizarPlano(tenant, true);
   if ((await lerPlano(tenant)).plano === "pago") {
     return c.json({ error: "Com o plano pago ativo, a troca de endereço é feita pelo suporte." }, 403);
   }
@@ -337,7 +350,22 @@ authRoutes.post("/api/auth/slug", async (c) => {
   // visita pública sai, para não bater na chave primária no meio da troca.
   if (await slugOcupado(slug)) return c.json({ error: "Este endereço já está em uso." }, 409);
   await limparSobraPreguicosa(slug);
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // A linha de `tenants` muda primeiro e só se ainda não foi trocada: de duas
+  // trocas ao mesmo tempo, só uma passa (a outra vê changes = 0), e o
+  // endereço tomado no meio do caminho bate na chave primária. Nada mais se
+  // move antes disso.
+  let trocou = 0;
+  try {
+    trocou = (await run(
+      "UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+      [slug, tenant],
+    )).changes ?? 0;
+  } catch {
+    return c.json({ error: "Este endereço já está em uso." }, 409);
+  }
+  if (!trocou) {
+    return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 409);
+  }
   await run("UPDATE tenant_contas SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
   for (const table of TENANT_TABLES) {
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
