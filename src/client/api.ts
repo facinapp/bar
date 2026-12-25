@@ -71,7 +71,8 @@ export async function api<T>(method: string, path: string, body?: unknown, tenan
       && !path.startsWith("/api/auth/cadastro")
       && !path.startsWith("/api/auth/recuperar")
       && !path.startsWith("/api/owner/login")
-      && !path.startsWith("/api/owner/setup");
+      && !path.startsWith("/api/owner/setup")
+      && !path.startsWith("/api/owner/pin");
     if (semSessao) {
       setToken(null);
       onUnauthorized();
@@ -88,6 +89,8 @@ export interface Produto {
   description: string;
   price: number;
   stock: number;
+  /** Só no cardápio público: 1 quando dá para pedir (sem o estoque exato). */
+  disponivel?: number;
   estoque_min?: number;
   ativo?: number;
   categoria_nome?: string;

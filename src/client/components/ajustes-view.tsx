@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { formatPhoneBR } from "../../shared/format";
-import { api, mensagemErro, type Settings } from "../api";
+import { api, mensagemErro, setToken, type Settings } from "../api";
 import type { Screen } from "../nav";
 import { useResource } from "../use-resource";
 import { AsyncBody } from "./ui/async-body";
@@ -16,7 +16,8 @@ function CriarPin() {
   const [falha, setFalha] = useState("");
   const [ok, setOk] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!status.data || status.data.hasPin) return null;
+  if (!status.data) return null;
+  if (status.data.hasPin) return <TrocarPin />;
 
   async function criar(e: Event) {
     e.preventDefault();
@@ -45,6 +46,58 @@ function CriarPin() {
       {ok && <p class="form-ok">{ok}</p>}
       <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || pin.length < 4}>
         {busy ? "Criando…" : "Criar PIN"}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Troca do PIN: pede o PIN atual OU a senha da conta (assim um PIN que o
+ * dono não reconhece sai com a senha). Depois da troca, os outros aparelhos
+ * saem e este recebe o token novo.
+ */
+function TrocarPin() {
+  const [atual, setAtual] = useState("");
+  const [novo, setNovo] = useState("");
+  const [falha, setFalha] = useState("");
+  const [ok, setOk] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function trocar(e: Event) {
+    e.preventDefault();
+    setFalha("");
+    setOk("");
+    setBusy(true);
+    try {
+      const soNumeros = /^\d{4,8}$/.test(atual);
+      const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/pin", {
+        pin_novo: novo,
+        ...(soNumeros ? { pin_atual: atual } : {}),
+        senha_atual: atual,
+      });
+      setToken(res.token, res.tenant);
+      setOk("PIN trocado. Os outros aparelhos precisam entrar de novo.");
+      setAtual("");
+      setNovo("");
+    } catch (err) {
+      setFalha(mensagemErro(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={trocar} style={{ marginTop: 24 }}>
+      <h2 class="heading">Trocar o PIN</h2>
+      <p class="caption">Use o PIN atual ou a senha da conta. Se você não reconhece o PIN deste bar, troque com a senha.</p>
+      <label class="label" for="pin-atual" style={{ marginTop: 12 }}>PIN atual ou senha da conta</label>
+      <input id="pin-atual" class="field" type="password" autoComplete="current-password" value={atual} onInput={(e) => setAtual((e.target as HTMLInputElement).value)} />
+      <label class="label" for="pin-novo" style={{ marginTop: 12 }}>PIN novo (4 a 8 números)</label>
+      <input id="pin-novo" class="field" inputMode="numeric" autoComplete="off" value={novo} onInput={(e) => setNovo((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
+      {falha && <p class="form-erro" role="alert">{falha}</p>}
+      {ok && <p class="form-ok">{ok}</p>}
+      <button type="submit" class="btn-secondary" style={{ marginTop: 12 }} disabled={busy || !atual || novo.length < 4}>
+        {busy ? "Trocando…" : "Trocar PIN"}
       </button>
     </form>
   );
