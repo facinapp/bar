@@ -102,9 +102,11 @@ publicRoutes.get("/api/public/meus-pedidos", async (c) => {
     [tenant, telefone],
   );
   if (!cliente) return c.json({ pedidos: [] });
+  // Só o necessário para acompanhar o pedido: sem observações, sem nome,
+  // sem id interno nem mesa. Nada de outro cliente.
   const pedidos = await query(
-    `SELECT id, identifier, tipo, status, total, mesa_id, created_at
-     FROM pedidos WHERE tenant_id = ? AND cliente_id = ? ORDER BY id DESC LIMIT 50`,
+    `SELECT identifier, tipo, status, total, created_at
+     FROM pedidos WHERE tenant_id = ? AND cliente_id = ? ORDER BY id DESC LIMIT 20`,
     [tenant, cliente.id],
   );
   return c.json({ pedidos });
