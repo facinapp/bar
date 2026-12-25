@@ -1,23 +1,19 @@
 /**
- * Passe de produção: com o Access configurado, o token da conta e a
- * sessão por PIN autorizam as rotas do dono sem o header do Access.
- * Sem credencial, 401. Token de outro tenant, 401.
+ * Passe de produção: o token da conta e a sessão por PIN autorizam as
+ * rotas do dono. Sem credencial, 401. Token de outro tenant, 401. Não
+ * existe mais Cloudflare Access. O PIN de um bar cadastrado só nasce com
+ * o token da conta.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeClient } from "./test-client.ts";
 
-const ACCESS = {
-  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-  CF_ACCESS_AUD: "aud-de-teste-nao-altera-o-wrangler",
-};
-
 function dono(token: string, tenant: string) {
   return { authorization: `Bearer ${token}`, "x-facin-tenant": tenant };
 }
 
-test("producao: token de conta abre rota de dono sem header do Access", async () => {
-  const { call } = await makeClient(ACCESS, { anon: true });
+test("producao: token de conta abre rota de dono; PIN só com a conta", async () => {
+  const { call } = await makeClient({}, { anon: true });
   const cad = await call("/api/auth/cadastro", {
     method: "POST",
     body: JSON.stringify({ email: "dona@bar.com", senha: "senha123", nome_bar: "Bar da Dona" }),
@@ -38,24 +34,38 @@ test("producao: token de conta abre rota de dono sem header do Access", async ()
   const cruzado = await call("/api/owner/resumo", undefined, dono(token, outro.body.tenant as string));
   assert.ok(cruzado.res.status === 401 || cruzado.res.status === 403);
 
+  // Sem token (e sem o segredo do suporte), setup de bar cadastrado: 404.
+  const pinAnonimo = await call("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin: "432109" }),
+  }, { "x-facin-tenant": tenant });
+  assert.equal(pinAnonimo.res.status, 404);
+  // O token sozinho não cria PIN: pede a senha da conta.
+  const soToken = await call("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin: "432109" }),
+  }, dono(token, tenant));
+  assert.equal(soToken.res.status, 401);
   const pinSetup = await call("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
-  }, { "x-facin-tenant": tenant });
+    body: JSON.stringify({ pin: "432109", senha_atual: "senha123" }),
+  }, dono(token, tenant));
   assert.equal(pinSetup.res.status, 200, JSON.stringify(pinSetup.body));
+  // Criar o PIN troca o segredo: o token de antes sai, o novo vale.
+  assert.equal((await call("/api/owner/resumo", undefined, dono(token, tenant))).res.status, 401);
+  assert.equal((await call("/api/owner/resumo", undefined, dono(pinSetup.body.token as string, tenant))).res.status, 200);
   const pinLogin = await call("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432109" }),
   }, { "x-facin-tenant": tenant });
   assert.equal(pinLogin.res.status, 200);
   const porPin = await call("/api/owner/resumo", undefined, dono(pinLogin.body.token as string, tenant));
   assert.equal(porPin.res.status, 200);
   const me = await call("/api/owner/me", undefined, dono(pinLogin.body.token as string, tenant));
-  assert.equal(me.body.iss, "pin");
   assert.equal(me.body.tenant, tenant);
 });
 
-test("producao: sem Access e sem token, rota de dono continua 401", async () => {
+test("producao: sem token, rota de dono continua 401", async () => {
   const { call } = await makeClient({}, { anon: true });
   const resumo = await call("/api/owner/resumo");
   assert.equal(resumo.res.status, 401);
@@ -105,17 +115,17 @@ test("producao: recuperar senha com e-mail e PIN", async () => {
   const tenant = cad.body.tenant as string;
   const pin = await call("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
-  }, { "x-facin-tenant": tenant });
+    body: JSON.stringify({ pin: "246813", senha_atual: "senha123" }),
+  }, dono(cad.body.token as string, tenant));
   assert.equal(pin.res.status, 200);
   const ruim = await call("/api/auth/recuperar", {
     method: "POST",
-    body: JSON.stringify({ email: "recuperar@bar.com", pin: "0000", senha: "nova123" }),
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "000000", senha: "nova123" }),
   });
   assert.equal(ruim.res.status, 401);
   const ok = await call("/api/auth/recuperar", {
     method: "POST",
-    body: JSON.stringify({ email: "recuperar@bar.com", pin: "2468", senha: "nova123" }),
+    body: JSON.stringify({ email: "recuperar@bar.com", pin: "246813", senha: "nova123" }),
   });
   assert.equal(ok.res.status, 200);
   assert.equal(ok.body.tenant, tenant);

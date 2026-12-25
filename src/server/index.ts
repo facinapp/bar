@@ -22,10 +22,12 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    FACIN_OWNER_PIN?: string;
-    FACIN_JWT_SECRET?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    /** Client ID do Google (login com Google). Sem ele, as rotas do Google respondem 503. */
+    GOOGLE_CLIENT_ID?: string;
+    /** Segredo do suporte para ativar o plano manualmente (/api/suporte/plano). */
+    FACIN_SUPORTE_TOKEN?: string;
+    THELINKPAYS_URL?: string;
+    THELINKPAYS_SECRET?: string;
   };
   Variables: {
     tenantId: string;
@@ -37,13 +39,11 @@ const ABERTO = [
   "/api/auth/login",
   "/api/auth/cadastro",
   "/api/auth/google",
-  "/api/auth/google/cadastro",
-  "/api/auth/access/token",
-  "/api/auth/access/cadastro",
   "/api/auth/recuperar",
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
+  "/api/suporte/plano",
 ];
 
 export function createApp(): Hono<Env> {
@@ -65,9 +65,10 @@ export function createApp(): Hono<Env> {
   });
 
   // Guarda do dono: TUDO em /api/* exige credencial válida, EXCETO o
-  // cardápio público, o status e as entradas de login/cadastro.
-  // Credencial válida: JWT do Access OU token da conta/PIN assinado com
-  // o jwt_secret do tenant resolvido. Sem isso, 401. Nunca modo aberto.
+  // cardápio público, o status e as entradas de login/cadastro (e o
+  // suporte, que tem segredo próprio). Credencial válida: só o token da
+  // conta/PIN assinado com o jwt_secret do tenant do pedido, com esse
+  // tenant no claim. Sem isso, 401, mesmo sem PIN criado. Nunca modo aberto.
   // A landing, a /p/<slug> e a /privacidade NUNCA passam por aqui.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";

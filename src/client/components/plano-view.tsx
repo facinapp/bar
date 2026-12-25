@@ -1,6 +1,5 @@
-import { useState } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
-import { api, mensagemErro, type PlanoResumo } from "../api";
+import type { PlanoResumo } from "../api";
 import type { Screen } from "../nav";
 import { useResource } from "../use-resource";
 import { AsyncBody } from "./ui/async-body";
@@ -12,7 +11,7 @@ function textoEstado(plano: PlanoResumo): string {
     return "Plano pago pela assinatura no thelinkpays. Fechamentos do mês sem teto.";
   }
   if (plano.estado === "pago") {
-    return "Plano pago. Fechamentos do mês sem teto. A ativação foi manual, sem cobrança automática.";
+    return "Plano pago, ativado pelo suporte do facin. Fechamentos do mês sem teto.";
   }
   if (plano.estado === "bloqueado") {
     return "O mês passou do teto. Comandas já abertas seguem até o fim. Comanda nova e venda nova de balcão voltam no próximo mês, ou no plano pago.";
@@ -28,22 +27,7 @@ function textoEstado(plano: PlanoResumo): string {
 
 export function PlanoView(props: { go: (screen: Screen) => void }) {
   const tlp = useThelinkpays();
-  const { data, erro, loading, retry, setData } = useResource<PlanoResumo>("/api/owner/plano");
-  const [falha, setFalha] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function definir(plano: "gratis" | "pago") {
-    setFalha("");
-    setBusy(true);
-    try {
-      const res = await api<{ plano: PlanoResumo }>("POST", "/api/owner/plano", { plano });
-      setData(res.plano);
-    } catch (err) {
-      setFalha(mensagemErro(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { data, erro, loading, retry } = useResource<PlanoResumo>("/api/owner/plano");
 
   const pct = data?.teto ? Math.min(100, Math.round((data.fechamentos / data.teto) * 100)) : 0;
 
@@ -100,19 +84,11 @@ export function PlanoView(props: { go: (screen: Screen) => void }) {
             </section>
             </>)}
 <AssinarThelinkpays estado={tlp} />
-            {falha && <p class="form-erro" role="alert">{falha}</p>}
-            {!tlp?.ligado && (<>
-            {data.plano === "gratis" ? (
-              <button type="button" class="btn-primary" style={{ marginTop: 16 }} disabled={busy} onClick={() => definir("pago")}>
-                {busy ? "Salvando…" : "Ativar o plano pago"}
-              </button>
-            ) : (
-              <button type="button" class="btn-secondary" style={{ marginTop: 16 }} disabled={busy} onClick={() => definir("gratis")}>
-                {busy ? "Salvando…" : "Voltar ao grátis"}
-              </button>
+            {!tlp?.ligado && (
+              <p class="caption" style={{ marginTop: 16 }}>
+                O plano pago é ativado pela assinatura no thelinkpays ou pelo suporte do facin. O painel não marca o plano sozinho.
+              </p>
             )}
-            <p class="caption" style={{ marginTop: 8 }}>A ativação é manual. Nada é cobrado daqui.</p>
-            </>)}
           </>
         )}
       </AsyncBody>

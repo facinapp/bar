@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { makeClient } from "./test-client.ts";
 import { calcularTaxaServico, defaultSettings } from "./lib/settings.ts";
 import { slugifyTenant, isValidTenantSlug } from "./lib/tenancy.ts";
-import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./lib/owner-crypto.ts";
+import { isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken } from "./core/cripto.ts";
 import { listarRetorno } from "./lib/clientes.ts";
 import { bindDatabase, run } from "./db.ts";
 
@@ -41,11 +41,12 @@ test("bar: PIN hash e token HMAC do dono", async () => {
 });
 
 test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
-  const { req } = await setup();
+  const { req, codigoMesa } = await setup();
+  const mesa_codigo = await codigoMesa(5);
   const a = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
-      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5,
+      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5, mesa_codigo,
       itens: [{ produto_id: 1, quantidade: 1 }],
     }),
   });
@@ -53,7 +54,7 @@ test("bar: pedido em mesa existente acrescenta na mesma comanda", async () => {
   const b = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
-      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5,
+      nome: "Cliente A", telefone: "(81) 98888-1111", tipo: "mesa", mesa_numero: 5, mesa_codigo,
       itens: [{ produto_id: 4, quantidade: 1 }],
     }),
   });
@@ -84,7 +85,7 @@ test("bar: fechamento Pix exige confirmação manual", async () => {
     method: "POST", body: JSON.stringify({ forma_pagamento: "pix" }),
   });
   assert.equal(pendente.body.precisa_confirmacao_pix, true);
-  assert.ok(pendente.body.pix_payload.startsWith("000202"));
+  assert.ok(pendente.body.pix_payload.startsWith("000201"));
   assert.equal(pendente.body.pix_configurado, true);
   const fechado = await req(`/api/owner/comandas/${aberta.body.comanda.id}/fechar`, {
     method: "POST", body: JSON.stringify({ forma_pagamento: "pix", pix_confirmado: true }),
@@ -119,23 +120,34 @@ test("bar: hora de voltar lista cliente sem consumo recente", async () => {
   );
   const lista = await listarRetorno("default", 30, "2026-03-09");
   assert.ok(lista.some((r) => r.cliente_name === "Velho Cliente" && r.dias_sem_visita > 30));
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ plano: "pago" }) });
+  // O dono não ativa o pago pelo painel: aqui o plano vem do banco, como
+  // faria o thelinkpays ou o suporte.
+  await run(
+    `INSERT INTO tenant_plano (tenant_id, plano, origem) VALUES ('default', 'pago', 'manual')
+     ON CONFLICT(tenant_id) DO UPDATE SET plano = 'pago', origem = 'manual'`,
+  );
   const api = await req("/api/owner/clientes/retorno");
   assert.equal(api.res.status, 200);
   assert.ok(api.body.lista.some((r: any) => r.cliente_name === "Velho Cliente"));
 });
 
-test("bar: meus-pedidos por telefone e tenant público por slug", async () => {
+test("bar: meus-pedidos com número e telefone, e tenant público por slug", async () => {
   const { req } = await setup();
-  await req("/api/public/pedidos", {
+  const pedido = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
       nome: "Carla", telefone: "(81) 96666-5555", tipo: "retirada",
       itens: [{ produto_id: 9, quantidade: 1 }],
     }),
   });
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 96666-5555");
+  // Telefone sozinho não lista nada.
+  const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 96666-5555");
+  assert.equal(soTelefone.res.status, 400);
+  assert.equal(soTelefone.body.pedidos, undefined);
+  const meus = await req(`/api/public/meus-pedidos?identificador=${pedido.body.identifier}&telefone=(81) 96666-5555`);
   assert.equal(meus.body.pedidos.length, 1);
+  const outroFone = await req(`/api/public/meus-pedidos?identificador=${pedido.body.identifier}&telefone=(81) 95555-4444`);
+  assert.equal(outroFone.body.pedidos.length, 0);
   const slug = await req("/api/public/tenant/default");
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "default");

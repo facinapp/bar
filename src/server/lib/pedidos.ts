@@ -25,6 +25,31 @@ export interface ItemInput {
   quantidade: number;
 }
 
+/**
+ * Confere que o id vindo do corpo do pedido (cliente, atendente,
+ * categoria) é deste bar. 0 ou vazio quer dizer "nenhum" e passa.
+ * Sem isso, um dono gravava o cliente_id de outro bar e a listagem
+ * (JOIN) devolvia nome e telefone de cliente alheio.
+ */
+const TABELAS_COM_ID = { clientes: "Cliente", atendentes: "Atendente", categorias: "Categoria" } as const;
+
+export async function idDoTenant(
+  tenant: string, tabela: keyof typeof TABELAS_COM_ID, valor: unknown,
+): Promise<{ ok: true; id: number } | { ok: false; error: string; status: number }> {
+  if (valor === undefined || valor === null || valor === "" || valor === 0) return { ok: true, id: 0 };
+  const id = Number(valor);
+  if (!Number.isInteger(id) || id < 0) return { ok: false, error: `${TABELAS_COM_ID[tabela]} inválido.`, status: 400 };
+  if (id === 0) return { ok: true, id: 0 };
+  const row = await get<{ id: number }>(`SELECT id FROM ${tabela} WHERE id = ? AND tenant_id = ?`, [id, tenant]);
+  if (!row) return { ok: false, error: `${TABELAS_COM_ID[tabela]} não encontrado.`, status: 400 };
+  return { ok: true, id };
+}
+
+/**
+ * Cliente do pedido público pelo telefone. Cliente que já existe NUNCA tem
+ * o nome trocado: quem pede com o telefone de outra pessoa não muda o
+ * cadastro dela (o dono corrige no painel).
+ */
 export async function findOrCreateCliente(
   tenant: string, nome: string, telefone: string,
 ): Promise<{ id: number } | { error: string }> {
@@ -36,13 +61,7 @@ export async function findOrCreateCliente(
     "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?",
     [tenant, phone],
   );
-  if (existing) {
-    await run(
-      "UPDATE clientes SET name = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [name, existing.id, tenant],
-    );
-    return { id: existing.id };
-  }
+  if (existing) return { id: existing.id };
   const res = await run(
     "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
     [tenant, name, phone],
@@ -83,31 +102,73 @@ export async function criarPedidoPublico(opts: {
   itens: ItemInput[];
   tipo: "mesa" | "retirada";
   mesa_numero?: number;
+  /** Código da mesa que vem no QR dela (`mesas.codigo`). Sem ele, nada vai para a mesa. */
+  mesa_codigo?: string;
   observacoes?: string;
-}): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number }> {
-  const cliente = await findOrCreateCliente(opts.tenant, opts.nome, opts.telefone);
-  if ("error" in cliente) return { ok: false, error: cliente.error, status: 400 };
+  /**
+   * Roda depois de conferir o pedido inteiro e antes de gravar qualquer
+   * linha (o limite público só conta pedido válido). Devolve um erro para
+   * parar, ou null para seguir.
+   */
+  antesDeGravar?: () => Promise<{ error: string; status: number } | null>;
+}): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number; codigoMesaErrado?: boolean }> {
+  // Confere tudo (nome, telefone, itens, mesa) antes de gravar qualquer linha.
+  const name = opts.nome.trim();
+  if (name.length < 2) return { ok: false, error: "Informe o nome.", status: 400 };
+  if (!isValidPhoneBR(formatPhoneBR(opts.telefone))) return { ok: false, error: "Telefone com DDD obrigatório.", status: 400 };
+  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
+  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
 
   let mesaId = 0;
   let comandaId = 0;
+  let comandaAberta: { id: number } | null = null;
   if (opts.tipo === "mesa") {
     const numero = Number(opts.mesa_numero ?? 0);
     if (!Number.isInteger(numero) || numero <= 0) return { ok: false, error: "Informe a mesa.", status: 400 };
-    const mesa = await get<{ id: number; status: string }>(
-      "SELECT id, status FROM mesas WHERE tenant_id = ? AND numero = ?",
+    const mesa = await get<{ id: number; status: string; codigo: string }>(
+      "SELECT id, status, codigo FROM mesas WHERE tenant_id = ? AND numero = ?",
       [opts.tenant, numero],
     );
     if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 400 };
+    // Só quem leu o QR da mesa lança nela: o número sozinho não abre nem
+    // aumenta a comanda de ninguém.
+    const codigo = String(opts.mesa_codigo ?? "").trim().toUpperCase();
+    if (!mesa.codigo || !codigo || codigo !== mesa.codigo) {
+      return {
+        ok: false, status: 403, codigoMesaErrado: true,
+        error: "Para pedir na mesa, leia o QR code que está nela. Ou chame alguém da casa.",
+      };
+    }
     mesaId = mesa.id;
-    let comanda = await get<{ id: number }>(
+    comandaAberta = await get<{ id: number }>(
       "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
       [opts.tenant, mesaId],
     );
-    if (!comanda) {
-      const trava = await podeCriarFechamento(opts.tenant);
-      if (!trava.ok) {
-        return { ok: false, error: "O bar não está abrindo comanda nova agora. Chame alguém da casa.", status: 403 };
-      }
+  }
+  if (opts.antesDeGravar) {
+    const parar = await opts.antesDeGravar();
+    if (parar) return { ok: false, error: parar.error, status: parar.status };
+  }
+  // Comanda nova ou retirada contam no teto do grátis: com o bar bloqueado,
+  // o pedido público não vira um jeito de vender por fora do teto.
+  if (!comandaAberta) {
+    const trava = await podeCriarFechamento(opts.tenant);
+    if (!trava.ok) {
+      return { ok: false, error: "O bar não está recebendo pedido novo por aqui agora. Chame alguém da casa.", status: 403 };
+    }
+  }
+
+  const baixa = await baixarEstoque(
+    opts.tenant,
+    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
+  );
+  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
+
+  const cliente = await findOrCreateCliente(opts.tenant, name, opts.telefone);
+  if ("error" in cliente) return { ok: false, error: cliente.error, status: 400 };
+
+  if (opts.tipo === "mesa") {
+    if (!comandaAberta) {
       const identifier = await nextComandaIdentifier();
       const res = await run(
         `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, status)
@@ -120,21 +181,12 @@ export async function criarPedidoPublico(opts: {
         [mesaId, opts.tenant],
       );
     } else {
-      comandaId = comanda.id;
+      comandaId = comandaAberta.id;
     }
   }
 
-  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
-  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
-
-  const baixa = await baixarEstoque(
-    opts.tenant,
-    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
-  );
-  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
-
   const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
-  const identifier = await nextPedidoIdentifier();
+  const identifier = await nextPedidoIdentifier({ publico: true });
   const res = await run(
     `INSERT INTO pedidos
      (tenant_id, identifier, comanda_id, mesa_id, cliente_id, tipo, status, total, observacoes, origem)
@@ -179,6 +231,10 @@ export async function vendaBalcao(opts: {
   if (!isFormaPagamento(opts.forma_pagamento)) {
     return { ok: false, error: "Forma de pagamento inválida.", status: 400 };
   }
+  const cliente = await idDoTenant(opts.tenant, "clientes", opts.cliente_id);
+  if (!cliente.ok) return cliente;
+  const atendente = await idDoTenant(opts.tenant, "atendentes", opts.atendente_id);
+  if (!atendente.ok) return atendente;
   const trava = await podeCriarFechamento(opts.tenant);
   if (!trava.ok) return trava;
   const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
@@ -195,7 +251,7 @@ export async function vendaBalcao(opts: {
     `INSERT INTO pedidos
      (tenant_id, identifier, comanda_id, mesa_id, cliente_id, atendente_id, tipo, status, total, forma_pagamento, origem)
      VALUES (?, ?, 0, 0, ?, ?, 'balcao', 'entregue', ?, ?, 'balcao')`,
-    [opts.tenant, identifier, opts.cliente_id ?? 0, opts.atendente_id ?? 0, total, opts.forma_pagamento],
+    [opts.tenant, identifier, cliente.id, atendente.id, total, opts.forma_pagamento],
   );
   const pedidoId = Number(res.lastInsertRowid);
   for (const linha of loaded.linhas) {
@@ -211,7 +267,7 @@ export async function vendaBalcao(opts: {
     forma_pagamento: opts.forma_pagamento,
     valor: total,
     descricao: `Venda balcão ${identifier}`,
-    atendente_id: opts.atendente_id ?? 0,
+    atendente_id: atendente.id,
     referencia_tipo: "pedido",
     referencia_id: pedidoId,
   });
@@ -250,6 +306,10 @@ export async function abrirComanda(opts: {
     [opts.mesa_id, opts.tenant],
   );
   if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 404 };
+  const cliente = await idDoTenant(opts.tenant, "clientes", opts.cliente_id);
+  if (!cliente.ok) return cliente;
+  const atendente = await idDoTenant(opts.tenant, "atendentes", opts.atendente_id);
+  if (!atendente.ok) return atendente;
   const trava = await podeCriarFechamento(opts.tenant);
   if (!trava.ok) return trava;
   const aberta = await get<{ id: number }>(
@@ -261,7 +321,7 @@ export async function abrirComanda(opts: {
   const res = await run(
     `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, atendente_id, status)
      VALUES (?, ?, ?, ?, ?, 'aberta')`,
-    [opts.tenant, identifier, opts.mesa_id, opts.cliente_id ?? 0, opts.atendente_id ?? 0],
+    [opts.tenant, identifier, opts.mesa_id, cliente.id, atendente.id],
   );
   await run(
     "UPDATE mesas SET status = 'ocupada', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
@@ -352,12 +412,15 @@ export async function fecharComanda(opts: {
     return { ok: false, error: "Confirme o recebimento do Pix para fechar a conta.", status: 400 };
   }
 
-  await run(
+  // Só fecha a que ainda está aberta: dois toques em "Fechar" ao mesmo
+  // tempo não lançam a venda duas vezes no caixa.
+  const fechou = await run(
     `UPDATE comandas SET status = 'fechada', forma_pagamento = ?, pix_confirmado = ?,
      closed_at = datetime('now'), updated_at = datetime('now')
-     WHERE id = ? AND tenant_id = ?`,
+     WHERE id = ? AND tenant_id = ? AND status = 'aberta'`,
     [opts.forma_pagamento, opts.forma_pagamento === "pix" ? 1 : 0, comanda.id, opts.tenant],
   );
+  if (!fechou.changes) return { ok: false, error: "Comanda já fechada.", status: 400 };
   await run(
     "UPDATE mesas SET status = 'livre', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
     [comanda.mesa_id, opts.tenant],
@@ -395,6 +458,13 @@ export async function mudarStatusPedido(
   if (!permitidos.includes(status)) {
     return { ok: false, error: `Não é possível mudar de ${pedido.status} para ${status}.`, status: 400 };
   }
+  // Muda só se o status ainda é o que foi lido: dois cancelamentos ao mesmo
+  // tempo não devolvem o estoque duas vezes.
+  const mudou = await run(
+    "UPDATE pedidos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+    [status, pedidoId, tenant, pedido.status],
+  );
+  if (!mudou.changes) return { ok: false, error: "O pedido mudou enquanto isso. Atualize a tela.", status: 409 };
   if (status === "cancelado") {
     const itens = await query<{ produto_id: number; quantidade: number }>(
       "SELECT produto_id, quantidade FROM pedido_itens WHERE pedido_id = ? AND tenant_id = ?",
@@ -404,9 +474,5 @@ export async function mudarStatusPedido(
     const { cancelarFilaPendente } = await import("./lembretes.ts");
     await cancelarFilaPendente(tenant, pedidoId);
   }
-  await run(
-    "UPDATE pedidos SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [status, pedidoId, tenant],
-  );
   return { ok: true };
 }

@@ -162,6 +162,7 @@ test("plg: teto abre carência sem bloquear; fim da carência só trava criaçã
       telefone: "(81) 99999-0001",
       tipo: "mesa",
       mesa_numero: nova.numero,
+      mesa_codigo: nova.codigo,
       itens: [{ produto_id: cardapio.body.produtos[0].id, quantidade: 1 }],
     }),
   });
@@ -174,7 +175,7 @@ test("plg: teto abre carência sem bloquear; fim da carência só trava criaçã
 });
 
 test("plg: plano pago não bloqueia e a marca sai da página", async () => {
-  const { req, db } = await makeClient();
+  const { req, call, db } = await makeClient({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte" });
   bindDatabase(db);
   const mes = mesSaoPaulo();
   const lojaGratis = await req("/api/public/loja");
@@ -189,10 +190,16 @@ test("plg: plano pago não bloqueia e a marca sai da página", async () => {
      WHERE tenant_id = 'default'`,
     [mes, "2000-01-01T00:00:00.000Z"],
   );
-  const ativou = await req("/api/owner/plano", {
+  // O dono não marca o pago sozinho; a ativação manual é do suporte.
+  const peloDono = await req("/api/owner/plano", {
     method: "POST",
     body: JSON.stringify({ plano: "pago" }),
   });
+  assert.equal(peloDono.res.status, 403);
+  const ativou = await call("/api/suporte/plano", {
+    method: "POST",
+    body: JSON.stringify({ plano: "pago" }),
+  }, { "x-facin-suporte": "segredo-do-suporte" });
   assert.equal(ativou.res.status, 200);
   assert.equal(ativou.body.plano.plano, "pago");
   assert.equal(ativou.body.plano.pode_criar, true);

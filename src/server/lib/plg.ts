@@ -6,6 +6,7 @@
  */
 import { get, query, run } from "../db.ts";
 import { PLG, type PlanoCodigo } from "./plg-config.ts";
+import { sincronizarPlano, thelinkpaysLigado } from "./thelinkpays.ts";
 
 export const MENSAGEM_BLOQUEIO =
   "Este mês já passou de 200 fechamentos. Comanda nova e venda nova de balcão ficam para o próximo mês, ou para o plano pago. As comandas que já estão abertas seguem até o fim.";
@@ -137,8 +138,18 @@ function horasRestantes(ate: string, agora: Date): number {
   return Math.ceil(ms / MS_HORA);
 }
 
+/**
+ * Plano do bar. Pago que veio do thelinkpays é conferido lá a cada leitura
+ * (o SDK guarda a resposta por 60 s): assinatura cancelada volta ao grátis
+ * mesmo que o dono nunca abra a tela Plano. Sem resposta do thelinkpays, a
+ * linha fica como está. Pago manual (suporte) não é tocado.
+ */
 export async function lerPlano(tenant: string, agora: Date = new Date()): Promise<ResumoPlano> {
-  const linha = await garantirPlano(tenant);
+  let linha = await garantirPlano(tenant);
+  if (linha.plano === "pago" && linha.origem === "thelinkpays" && thelinkpaysLigado()) {
+    await sincronizarPlano(tenant);
+    linha = await garantirPlano(tenant);
+  }
   const plano = planoCodigo(linha.plano);
   const mes = mesSaoPaulo(agora);
   const fechamentos = await fechamentosDoMes(tenant, mes);

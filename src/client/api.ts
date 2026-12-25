@@ -71,7 +71,8 @@ export async function api<T>(method: string, path: string, body?: unknown, tenan
       && !path.startsWith("/api/auth/cadastro")
       && !path.startsWith("/api/auth/recuperar")
       && !path.startsWith("/api/owner/login")
-      && !path.startsWith("/api/owner/setup");
+      && !path.startsWith("/api/owner/setup")
+      && !path.startsWith("/api/owner/pin");
     if (semSessao) {
       setToken(null);
       onUnauthorized();
@@ -88,6 +89,8 @@ export interface Produto {
   description: string;
   price: number;
   stock: number;
+  /** Só no cardápio público: 1 quando dá para pedir (sem o estoque exato). */
+  disponivel?: number;
   estoque_min?: number;
   ativo?: number;
   categoria_nome?: string;
@@ -105,6 +108,10 @@ export interface Mesa {
   status: string;
   comanda_aberta?: string;
   comanda_total?: number;
+  /** Código do QR da mesa (só no painel do dono). */
+  codigo?: string;
+  /** Caminho do cardápio desta mesa para imprimir no QR. */
+  link_qr?: string;
 }
 
 export interface Pedido {
@@ -193,6 +200,9 @@ export interface Settings {
   taxa_servico_percent: number;
   retorno_dias: number;
   estoque_alerta: number;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export interface Resumo {

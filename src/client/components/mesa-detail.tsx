@@ -63,9 +63,64 @@ export function MesaDetail(props: { mesaId: number; go: (screen: Screen) => void
                 </button>
               </div>
             )}
+            <QrDaMesa mesa={mesa} onTrocado={mesas.retry} />
           </>
         )}
       </AsyncBody>
+    </div>
+  );
+}
+
+/**
+ * Link do QR da mesa: o cardápio aberto por ele lança pedido só nesta mesa.
+ * Imprima o QR com este link. Se o QR foi fotografado ou levado, gere um
+ * código novo: o antigo para de lançar na hora.
+ */
+function QrDaMesa(props: { mesa: Mesa; onTrocado: () => void }) {
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const link = props.mesa.link_qr ? `${window.location.origin}${props.mesa.link_qr}` : "";
+
+  async function copiar() {
+    setMsg("");
+    try {
+      await navigator.clipboard.writeText(link);
+      setMsg("Link copiado.");
+    } catch {
+      setMsg("Não consegui copiar. Selecione o link e copie.");
+    }
+  }
+
+  async function trocar() {
+    if (!window.confirm("Gerar um código novo? O QR impresso desta mesa para de funcionar.")) return;
+    setMsg("");
+    setBusy(true);
+    try {
+      await api("POST", `/api/owner/mesas/${props.mesa.id}/codigo`, {});
+      setMsg("Código novo gerado. Imprima o QR de novo.");
+      props.onTrocado();
+    } catch (err) {
+      setMsg(mensagemErro(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!link) return null;
+  return (
+    <div class="card" style={{ marginTop: 18 }}>
+      <p class="row-title" style={{ margin: 0 }}>QR da mesa</p>
+      <p class="caption" style={{ margin: "6px 0 0" }}>
+        Imprima o QR com este link. Pedido pelo celular só entra na comanda desta mesa com ele.
+      </p>
+      <p class="font-mono caption" style={{ margin: "8px 0 0", wordBreak: "break-all" }}>{link}</p>
+      {msg && <p class="caption" role="status">{msg}</p>}
+      <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+        <button type="button" class="btn-secondary" onClick={copiar}>Copiar link</button>
+        <button type="button" class="btn-ghost" disabled={busy} onClick={trocar}>
+          {busy ? "Gerando…" : "Gerar código novo"}
+        </button>
+      </div>
     </div>
   );
 }

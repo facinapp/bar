@@ -35,8 +35,10 @@ test("mensagens: pedido público gera fila; opt-out não gera", async () => {
   });
   assert.equal(pedido.res.status, 201);
   const fila = await req("/api/lembretes");
-  assert.ok(fila.body.fila.some((f: any) => f.identifier === "PED-1" && f.tipo === "confirmacao"));
-  const item = fila.body.fila.find((f: any) => f.identifier === "PED-1");
+  const codigo = pedido.body.identifier as string;
+  assert.match(codigo, /^PED-1-/);
+  assert.ok(fila.body.fila.some((f: any) => f.identifier === codigo && f.tipo === "confirmacao"));
+  const item = fila.body.fila.find((f: any) => f.identifier === codigo);
   assert.ok(item.whatsapp_link.includes("wa.me"));
   const mark = await req(`/api/lembretes/${item.id}/enviado`, { method: "POST", body: "{}" });
   assert.equal(mark.res.status, 200);

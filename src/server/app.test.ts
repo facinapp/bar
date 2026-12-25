@@ -6,6 +6,16 @@ function setup(envExtra: Record<string, unknown> = {}) {
   return makeClient(envExtra);
 }
 
+/** Estoque e id interno só aparecem no painel do dono, nunca no público. */
+async function estoqueDe(req: Awaited<ReturnType<typeof setup>>["req"], id: number): Promise<number> {
+  const r = await req("/api/owner/produtos");
+  return r.body.produtos.find((p: any) => p.id === id).stock;
+}
+async function idDoPedido(req: Awaited<ReturnType<typeof setup>>["req"], identifier: string): Promise<number> {
+  const r = await req("/api/owner/pedidos");
+  return r.body.pedidos.find((p: any) => p.identifier === identifier).id;
+}
+
 const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
   nome: "Cliente Teste", telefone: "(81) 99999-8888",
   tipo: "mesa", mesa_numero: 3,
@@ -32,13 +42,15 @@ test("API: seed do piloto carrega cardápio, mesas e atendentes", async () => {
   assert.equal(loja.body.nome, "Bar Piloto");
 });
 
-test("API: pedido público por mesa cria PED-N, abre comanda e baixa estoque", async () => {
-  const { req } = await setup();
-  const antes = await req("/api/public/cardapio");
-  const stockAntes = antes.body.produtos.find((p: any) => p.id === 1).stock;
-  const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+test("API: pedido público por mesa (com o código do QR) cria PED-N-XXXXXX, abre comanda e baixa estoque", async () => {
+  const { req, codigoMesa } = await setup();
+  const stockAntes = await estoqueDe(req, 1);
+  // Sem o código do QR da mesa, nada vai para a mesa.
+  const semCodigo = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+  assert.equal(semCodigo.res.status, 403);
+  const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ mesa_codigo: await codigoMesa(3) }) });
   assert.equal(res.status, 201);
-  assert.equal(body.identifier, "PED-1");
+  assert.match(body.identifier, /^PED-1-[2-9A-HJ-NP-Z]{6}$/);
   assert.equal(body.pedido.status, "recebido");
   assert.equal(body.total, 32 + 12 * 2);
   const comandas = await req("/api/owner/comandas?status=aberta");
@@ -47,9 +59,12 @@ test("API: pedido público por mesa cria PED-N, abre comanda e baixa estoque", a
   const mesas = await req("/api/owner/mesas");
   const mesa3 = mesas.body.mesas.find((m: any) => m.numero === 3);
   assert.equal(mesa3.status, "ocupada");
-  const depois = await req("/api/public/cardapio");
-  const stockDepois = depois.body.produtos.find((p: any) => p.id === 1).stock;
-  assert.equal(stockDepois, stockAntes - 1);
+  assert.equal(await estoqueDe(req, 1), stockAntes - 1);
+  // O cardápio público diz só se dá para pedir, sem estoque nem custo.
+  const publico = (await req("/api/public/cardapio")).body.produtos.find((p: any) => p.id === 1);
+  assert.equal(publico.stock, undefined);
+  assert.equal(publico.cost, undefined);
+  assert.equal(publico.disponivel, 1);
 });
 
 test("API: pedido rejeita telefone sem DDD e mesa inexistente", async () => {
@@ -113,7 +128,7 @@ test("API: venda no balcão fecha na hora e entra no caixa", async () => {
 
 test("API: estoque nunca fica negativo; cancelamento devolve", async () => {
   const { req } = await setup();
-  const cardapio = await req("/api/public/cardapio");
+  const cardapio = await req("/api/owner/produtos");
   const agua = cardapio.body.produtos.find((p: any) => p.name === "Água");
   const demais = await req("/api/owner/vendas/balcao", {
     method: "POST",
@@ -129,19 +144,17 @@ test("API: estoque nunca fica negativo; cancelamento devolve", async () => {
     body: PEDIDO({ itens: [{ produto_id: agua.id, quantidade: 3 }], tipo: "retirada" }),
   });
   assert.equal(pedido.res.status, 201);
-  const stockMeio = (await req("/api/public/cardapio")).body.produtos.find((p: any) => p.id === agua.id).stock;
-  assert.equal(stockMeio, agua.stock - 3);
-  const cancel = await req(`/api/owner/pedidos/${pedido.body.pedido.id}/status`, {
+  assert.equal(await estoqueDe(req, agua.id), agua.stock - 3);
+  const cancel = await req(`/api/owner/pedidos/${await idDoPedido(req, pedido.body.identifier)}/status`, {
     method: "POST", body: JSON.stringify({ status: "cancelado" }),
   });
   assert.equal(cancel.res.status, 200);
-  const stockFim = (await req("/api/public/cardapio")).body.produtos.find((p: any) => p.id === agua.id).stock;
-  assert.equal(stockFim, agua.stock);
+  assert.equal(await estoqueDe(req, agua.id), agua.stock);
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req, call } = await setup();
-  const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
+  const { req, call, codigoMesa } = await setup();
+  const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ mesa_codigo: await codigoMesa(3) }) });
   assert.equal(created.res.status, 201);
   const mine = await req("/api/owner/pedidos");
   assert.ok(mine.body.pedidos.length >= 1);
@@ -171,7 +184,7 @@ test("API: transições de status do pedido", async () => {
   const created = await req("/api/public/pedidos", {
     method: "POST", body: PEDIDO({ tipo: "retirada" }),
   });
-  const id = created.body.pedido.id;
+  const id = await idDoPedido(req, created.body.identifier);
   const bad = await req(`/api/owner/pedidos/${id}/status`, {
     method: "POST", body: JSON.stringify({ status: "entregue" }),
   });
