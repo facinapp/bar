@@ -130,17 +130,23 @@ test("bar: hora de voltar lista cliente sem consumo recente", async () => {
   assert.ok(api.body.lista.some((r: any) => r.cliente_name === "Velho Cliente"));
 });
 
-test("bar: meus-pedidos por telefone e tenant público por slug", async () => {
+test("bar: meus-pedidos com número e telefone, e tenant público por slug", async () => {
   const { req } = await setup();
-  await req("/api/public/pedidos", {
+  const pedido = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
       nome: "Carla", telefone: "(81) 96666-5555", tipo: "retirada",
       itens: [{ produto_id: 9, quantidade: 1 }],
     }),
   });
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 96666-5555");
+  // Telefone sozinho não lista nada.
+  const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 96666-5555");
+  assert.equal(soTelefone.res.status, 400);
+  assert.equal(soTelefone.body.pedidos, undefined);
+  const meus = await req(`/api/public/meus-pedidos?identificador=${pedido.body.identifier}&telefone=(81) 96666-5555`);
   assert.equal(meus.body.pedidos.length, 1);
+  const outroFone = await req(`/api/public/meus-pedidos?identificador=${pedido.body.identifier}&telefone=(81) 95555-4444`);
+  assert.equal(outroFone.body.pedidos.length, 0);
   const slug = await req("/api/public/tenant/default");
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "default");

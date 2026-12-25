@@ -14,7 +14,7 @@
  * O token só vale se foi assinado com o `jwt_secret` deste tenant e traz
  * este tenant no claim.
  */
-import { get, run } from "../db.ts";
+import { get, query, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
@@ -132,8 +132,8 @@ export async function requireOwnerStrict(
 
 /**
  * PIN de um bar que entrou pela conta (e-mail/Google): só com o token do
- * dono, e só quando ainda não há PIN. Trocar um PIN existente fica com o
- * suporte.
+ * dono, e só quando ainda não há PIN. Trocar um PIN existente pede o PIN
+ * atual ou a senha (`trocarPinDoDono`, POST /api/owner/pin).
  */
 export async function criarPinDaConta(
   tenant: string,
@@ -146,4 +146,35 @@ export async function criarPinDaConta(
   );
   if (!res.changes) return { ok: false, status: 409, error: "PIN já criado para este bar." };
   return { ok: true };
+}
+
+/**
+ * Troca o PIN de um bar que já tem PIN (só com o token do dono, na rota).
+ * Confere o PIN atual ou a senha da conta do bar; nunca grava por cima sem
+ * um dos dois. Troca o `jwt_secret` e devolve um token novo.
+ */
+export async function trocarPinDoDono(
+  tenant: string,
+  opts: { pinAtual: string; senhaAtual: string; pinNovo: string },
+): Promise<{ ok: true; token: string } | { ok: false; status: 400 | 401; error: string }> {
+  if (!isValidPin(opts.pinNovo)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  const row = await getOwnerAuth(tenant);
+  if (!row) return { ok: false, status: 401, error: "Login necessário." };
+  let confere = false;
+  if (opts.pinAtual && row.pin_hash) confere = await verifyPin(opts.pinAtual, row.pin_hash);
+  if (!confere && opts.senhaAtual) {
+    const contas = await query<{ senha_hash: string }>(
+      "SELECT senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''", [tenant],
+    );
+    for (const conta of contas) {
+      if (await verifyPin(opts.senhaAtual, conta.senha_hash)) { confere = true; break; }
+    }
+  }
+  if (!confere) return { ok: false, status: 401, error: "PIN atual ou senha da conta incorretos." };
+  const segredo = generateJwtSecret();
+  await run(
+    "UPDATE owner_auth SET pin_hash = ?, jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?",
+    [await hashPin(opts.pinNovo), segredo, tenant],
+  );
+  return { ok: true, token: await signOwnerToken(segredo, tenant, 24 * 60 * 60) };
 }

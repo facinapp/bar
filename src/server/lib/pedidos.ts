@@ -45,6 +45,11 @@ export async function idDoTenant(
   return { ok: true, id };
 }
 
+/**
+ * Cliente do pedido público pelo telefone. Cliente que já existe NUNCA tem
+ * o nome trocado: quem pede com o telefone de outra pessoa não muda o
+ * cadastro dela (o dono corrige no painel).
+ */
 export async function findOrCreateCliente(
   tenant: string, nome: string, telefone: string,
 ): Promise<{ id: number } | { error: string }> {
@@ -56,13 +61,7 @@ export async function findOrCreateCliente(
     "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?",
     [tenant, phone],
   );
-  if (existing) {
-    await run(
-      "UPDATE clientes SET name = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [name, existing.id, tenant],
-    );
-    return { id: existing.id };
-  }
+  if (existing) return { id: existing.id };
   const res = await run(
     "INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)",
     [tenant, name, phone],
@@ -105,11 +104,16 @@ export async function criarPedidoPublico(opts: {
   mesa_numero?: number;
   observacoes?: string;
 }): Promise<{ ok: true; pedido: Record<string, unknown>; itens: unknown[] } | { ok: false; error: string; status?: number }> {
-  const cliente = await findOrCreateCliente(opts.tenant, opts.nome, opts.telefone);
-  if ("error" in cliente) return { ok: false, error: cliente.error, status: 400 };
+  // Confere tudo (nome, telefone, itens, mesa) antes de gravar qualquer linha.
+  const name = opts.nome.trim();
+  if (name.length < 2) return { ok: false, error: "Informe o nome.", status: 400 };
+  if (!isValidPhoneBR(formatPhoneBR(opts.telefone))) return { ok: false, error: "Telefone com DDD obrigatório.", status: 400 };
+  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
+  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
 
   let mesaId = 0;
   let comandaId = 0;
+  let comandaAberta: { id: number } | null = null;
   if (opts.tipo === "mesa") {
     const numero = Number(opts.mesa_numero ?? 0);
     if (!Number.isInteger(numero) || numero <= 0) return { ok: false, error: "Informe a mesa.", status: 400 };
@@ -119,15 +123,31 @@ export async function criarPedidoPublico(opts: {
     );
     if (!mesa) return { ok: false, error: "Mesa não encontrada.", status: 400 };
     mesaId = mesa.id;
-    let comanda = await get<{ id: number }>(
+    comandaAberta = await get<{ id: number }>(
       "SELECT id FROM comandas WHERE tenant_id = ? AND mesa_id = ? AND status = 'aberta'",
       [opts.tenant, mesaId],
     );
-    if (!comanda) {
-      const trava = await podeCriarFechamento(opts.tenant);
-      if (!trava.ok) {
-        return { ok: false, error: "O bar não está abrindo comanda nova agora. Chame alguém da casa.", status: 403 };
-      }
+  }
+  // Comanda nova ou retirada contam no teto do grátis: com o bar bloqueado,
+  // o pedido público não vira um jeito de vender por fora do teto.
+  if (!comandaAberta) {
+    const trava = await podeCriarFechamento(opts.tenant);
+    if (!trava.ok) {
+      return { ok: false, error: "O bar não está recebendo pedido novo por aqui agora. Chame alguém da casa.", status: 403 };
+    }
+  }
+
+  const baixa = await baixarEstoque(
+    opts.tenant,
+    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
+  );
+  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
+
+  const cliente = await findOrCreateCliente(opts.tenant, name, opts.telefone);
+  if ("error" in cliente) return { ok: false, error: cliente.error, status: 400 };
+
+  if (opts.tipo === "mesa") {
+    if (!comandaAberta) {
       const identifier = await nextComandaIdentifier();
       const res = await run(
         `INSERT INTO comandas (tenant_id, identifier, mesa_id, cliente_id, status)
@@ -140,18 +160,9 @@ export async function criarPedidoPublico(opts: {
         [mesaId, opts.tenant],
       );
     } else {
-      comandaId = comanda.id;
+      comandaId = comandaAberta.id;
     }
   }
-
-  const loaded = await carregarItensProdutos(opts.tenant, opts.itens);
-  if (!loaded.ok) return { ok: false, error: loaded.error, status: 400 };
-
-  const baixa = await baixarEstoque(
-    opts.tenant,
-    loaded.linhas.map((l) => ({ produto_id: l.produto_id, quantidade: l.quantidade })),
-  );
-  if (!baixa.ok) return { ok: false, error: baixa.error, status: 400 };
 
   const total = arredondarCentavos(loaded.linhas.reduce((s, l) => s + l.total, 0));
   const identifier = await nextPedidoIdentifier();

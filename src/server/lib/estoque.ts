@@ -8,7 +8,11 @@ export interface ItemEstoque {
   quantidade: number;
 }
 
-/** Baixa estoque; falha se algum item ficaria negativo. */
+/**
+ * Baixa estoque; falha se algum item ficaria negativo. Se um item falhar no
+ * meio (pedido simultâneo levou o último), devolve o que já tinha baixado:
+ * o estoque nunca fica com baixa de pedido que não foi criado.
+ */
 export async function baixarEstoque(
   tenant: string,
   itens: ItemEstoque[],
@@ -24,14 +28,17 @@ export async function baixarEstoque(
       return { ok: false, error: `Estoque insuficiente de ${produto.name}.` };
     }
   }
+  const baixados: ItemEstoque[] = [];
   for (const item of itens) {
     const res = await run(
       "UPDATE produtos SET stock = stock - ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND stock >= ?",
       [item.quantidade, item.produto_id, tenant, item.quantidade],
     );
     if ((res.changes ?? 0) === 0) {
+      await devolverEstoque(tenant, baixados);
       return { ok: false, error: "Estoque insuficiente." };
     }
+    baixados.push(item);
   }
   return { ok: true };
 }

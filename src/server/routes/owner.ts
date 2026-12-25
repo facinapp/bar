@@ -13,10 +13,10 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
   ownerHasPin, setupOwnerPin, loginOwnerPin, requireOwnerStrict, verifyOwner, criarPinDaConta,
+  trocarPinDoDono,
 } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, calcularTaxaServico, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { listarEstoqueBaixo } from "../lib/estoque.ts";
@@ -65,16 +65,37 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  // Conta a tentativa ANTES de conferir o PIN: rajada em paralelo não passa.
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
-  await limparTentativas(chaves[0]);
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
+  return c.json({ ok: true, token: result.token, tenant });
+});
+
+/**
+ * Troca do PIN pelo dono logado. Pede o PIN atual OU a senha da conta do
+ * bar: um PIN plantado pelo setup aberto antigo (que o dono não conhece) sai
+ * com a senha. Conta no mesmo limite do login por PIN. O segredo do bar é
+ * trocado: tokens antigos (inclusive os de quem entrou com o PIN velho)
+ * param de valer, e a resposta traz um token novo.
+ */
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin_atual?: string; senha_atual?: string; pin_novo?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPinDoDono(tenant, {
+    pinAtual: String(body?.pin_atual ?? ""),
+    senhaAtual: String(body?.senha_atual ?? ""),
+    pinNovo: String(body?.pin_novo ?? ""),
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
@@ -114,6 +135,30 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
 
 /* ---------- produtos ---------- */
 
+/**
+ * Dinheiro e estoque do produto: número finito e não negativo (estoque e
+ * mínimo inteiros). `null` quando o campo não veio; `NaN` quando veio errado.
+ */
+function campoNumero(valor: unknown, inteiro: boolean): number | null {
+  if (valor === undefined || valor === null || valor === "") return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n) || n < 0 || n > 1_000_000 || (inteiro && !Number.isInteger(n))) return Number.NaN;
+  return n;
+}
+
+function camposDoProduto(body: Record<string, unknown> | null):
+  { ok: true; price: number | null; cost: number | null; stock: number | null; estoque_min: number | null } | { ok: false; error: string } {
+  const price = campoNumero(body?.price, false);
+  const cost = campoNumero(body?.cost, false);
+  const stock = campoNumero(body?.stock, true);
+  const estoqueMin = campoNumero(body?.estoque_min, true);
+  if (Number.isNaN(price)) return { ok: false, error: "Preço inválido." };
+  if (Number.isNaN(cost)) return { ok: false, error: "Custo inválido." };
+  if (Number.isNaN(stock)) return { ok: false, error: "Estoque inválido. Use um número inteiro, zero ou mais." };
+  if (Number.isNaN(estoqueMin)) return { ok: false, error: "Estoque mínimo inválido." };
+  return { ok: true, price, cost, stock, estoque_min: estoqueMin };
+}
+
 ownerRoutes.get("/api/owner/produtos", async (c) => {
   if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
@@ -134,18 +179,18 @@ ownerRoutes.post("/api/owner/produtos", async (c) => {
   if (!(await requireOwnerStrict(c as never))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  const name = String(body?.name ?? "").trim();
-  const price = Number(body?.price ?? 0);
+  const name = String(body?.name ?? "").trim().slice(0, 120);
   if (!name) return c.json({ error: "Informe o nome do produto." }, 400);
-  if (!(price >= 0)) return c.json({ error: "Preço inválido." }, 400);
+  const campos = camposDoProduto(body);
+  if (!campos.ok) return c.json({ error: campos.error }, 400);
   const categoria = await idDoTenant(tenant, "categorias", body?.categoria_id);
   if (!categoria.ok) return c.json({ error: categoria.error }, 400);
   const res = await run(
     `INSERT INTO produtos (tenant_id, categoria_id, name, description, price, cost, stock, estoque_min, ativo)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
-      tenant, categoria.id, name, String(body?.description ?? ""),
-      price, Number(body?.cost ?? 0), Number(body?.stock ?? 0), Number(body?.estoque_min ?? 5),
+      tenant, categoria.id, name, String(body?.description ?? "").slice(0, 500),
+      campos.price ?? 0, campos.cost ?? 0, campos.stock ?? 0, campos.estoque_min ?? 5,
     ],
   );
   return c.json({ ok: true, id: Number(res.lastInsertRowid) }, 201);
@@ -160,6 +205,8 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
   if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
   const categoria = body?.categoria_id != null ? await idDoTenant(tenant, "categorias", body.categoria_id) : null;
   if (categoria && !categoria.ok) return c.json({ error: categoria.error }, 400);
+  const campos = camposDoProduto(body);
+  if (!campos.ok) return c.json({ error: campos.error }, 400);
   await run(
     `UPDATE produtos SET
        name = COALESCE(?, name), description = COALESCE(?, description),
@@ -170,9 +217,9 @@ ownerRoutes.put("/api/owner/produtos/:id", async (c) => {
     [
       body?.name != null ? String(body.name) : null,
       body?.description != null ? String(body.description) : null,
-      body?.price != null ? Number(body.price) : null,
-      body?.stock != null ? Number(body.stock) : null,
-      body?.estoque_min != null ? Number(body.estoque_min) : null,
+      campos.price,
+      campos.stock,
+      campos.estoque_min,
       categoria?.ok ? categoria.id : null,
       body?.ativo != null ? (body.ativo ? 1 : 0) : null,
       id, tenant,

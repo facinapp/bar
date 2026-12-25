@@ -264,6 +264,13 @@ CREATE TABLE IF NOT EXISTS uso_eventos (
   PRIMARY KEY (tenant_id, tipo, registro_id)
 );
 -- Limite de tentativas de login, recuperação e cadastro (core/limite.ts).
+-- Endereços que um bar deixou ao trocar de slug: ficam reservados para os
+-- QR e links impressos nunca abrirem o cardápio de outro bar.
+CREATE TABLE IF NOT EXISTS slugs_aposentados (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS tentativas_login (
   chave TEXT PRIMARY KEY,
   tentativas INTEGER NOT NULL DEFAULT 0,

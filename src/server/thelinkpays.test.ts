@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { bindDatabase } from "./db.ts";
 import { makeTestDb } from "./test-db.ts";
 import { configurarThelinkpays, linkDeUpgrade, sincronizarPlano } from "./lib/thelinkpays.ts";
+import { lerPlano } from "./lib/plg.ts";
 
 // Plano pago vendido no thelinkpays: a linha local do tenant segue o que o
 // thelinkpays diz. O thelinkpays aqui é um fetch falso.
@@ -83,4 +84,14 @@ test("sem a chave no Worker nada é chamado", async (t) => {
   assert.deepEqual(await sincronizarPlano("loja-g"), { ligado: false, plano: "gratis", origem: "" });
   assert.equal(await linkDeUpgrade("loja-g", "https://app.test/"), null);
   assert.equal(chamadas.length, 0);
+});
+
+test("plano pago cancelado volta ao grátis sem o dono abrir a tela Plano", async (t) => {
+  const { linha, sqlite } = preparar(t, (url) => ({ status: 200, body: gratis(new URL(url).searchParams.get("account") ?? "") }));
+  sqlite.prepare(`INSERT INTO ${TABELA} (tenant_id, plano, origem) VALUES ('loja-h', 'pago', 'thelinkpays')`).run();
+  sqlite.prepare(`INSERT INTO ${TABELA} (tenant_id, plano, origem) VALUES ('loja-i', 'pago', 'manual')`).run();
+  // Qualquer leitura do plano (teto, relatório, troca de endereço) confere.
+  assert.equal((await lerPlano("loja-h")).plano, "gratis");
+  assert.equal(linha("loja-h")?.plano, "gratis");
+  assert.equal((await lerPlano("loja-i")).plano, "pago");
 });

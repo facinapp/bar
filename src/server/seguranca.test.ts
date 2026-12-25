@@ -267,8 +267,9 @@ test("plano: o dono não marca o pago; suporte só com o segredo", async () => {
 test("slug: troca uma vez, move plano e uso, e para no plano pago", async () => {
   const { req, sqlite } = setup({ FACIN_SUPORTE_TOKEN: "segredo-suporte" });
   const loja = await criarBar(req, "Bar Endereco");
-  // Visita ao cardápio com ?tenant= do endereço novo cria linha solta de plano.
-  await req("GET", "/api/public/loja?tenant=bar-novo");
+  // Linha de plano grátis que uma visita pública antiga criou para o endereço
+  // novo: é a única sobra que pode sair para a troca seguir.
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano, origem) VALUES ('bar-novo', 'gratis', '')").run();
   await req("GET", "/api/owner/plano", undefined, loja.auth);
   const troca = await req("POST", "/api/auth/slug", { slug: "bar-novo" }, loja.auth);
   assert.equal(troca.status, 200, JSON.stringify(troca.body));
@@ -281,7 +282,238 @@ test("slug: troca uma vez, move plano e uso, e para no plano pago", async () => 
   const deNovo = await req("POST", "/api/auth/slug", { slug: "bar-outro" }, novo);
   assert.equal(deNovo.status, 403);
 
+  // O endereço antigo fica reservado: outro bar com o mesmo nome não o recebe,
+  // nem pela troca de endereço (os QR impressos não abrem o bar de outro).
+  const xara = await criarBar(req, "Bar Endereco");
+  assert.notEqual(xara.tenant, loja.tenant);
+  assert.equal((await req("POST", "/api/auth/slug", { slug: loja.tenant }, xara.auth)).status, 409);
+
   const paga = await criarBar(req, "Bar Pago");
   await req("POST", `/api/suporte/plano?tenant=${paga.tenant}`, { plano: "pago" }, { "x-facin-suporte": "segredo-suporte" });
   assert.equal((await req("POST", "/api/auth/slug", { slug: "bar-pago-novo" }, paga.auth)).status, 403);
+});
+
+/** Bar antigo sem linha em `tenants` (setup de PIN antigo / modo piloto). */
+function plantarOrfao(sqlite: ReturnType<typeof setup>["sqlite"], slug: string) {
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, 'hash-antigo', ?)").run(slug, `segredo-${slug}`);
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Cliente Antiga', '(81) 93333-2222')").run(slug);
+  sqlite.prepare("INSERT INTO produtos (tenant_id, name, price, stock) VALUES (?, 'Chopp da Casa', 9, 50)").run(slug);
+}
+function contarDoOrfao(sqlite: ReturnType<typeof setup>["sqlite"], slug: string) {
+  const n = (t: string) => (sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = ?`).get(slug) as { n: number }).n;
+  const segredo = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = ?").get(slug) as { jwt_secret: string } | undefined;
+  return { owner_auth: n("owner_auth"), clientes: n("clientes"), produtos: n("produtos"), segredo: segredo?.jwt_secret };
+}
+
+test("B1: troca de endereço para um bar órfão dá 409 e não apaga nada", async () => {
+  const { req, sqlite } = setup();
+  plantarOrfao(sqlite, "bar-antigo");
+  const antes = contarDoOrfao(sqlite, "bar-antigo");
+  const atacante = await criarBar(req, "Bar Qualquer");
+  const troca = await req("POST", "/api/auth/slug", { slug: "bar-antigo" }, atacante.auth);
+  assert.equal(troca.status, 409);
+  assert.equal(troca.body.token, undefined);
+  assert.deepEqual(contarDoOrfao(sqlite, "bar-antigo"), antes, "dados do bar antigo mudaram");
+  // Só dados (sem owner_auth) também contam como em uso.
+  sqlite.prepare("INSERT INTO pedidos (tenant_id, identifier, tipo, status, total, origem) VALUES ('so-pedidos', 'PED-900', 'balcao', 'entregue', 1, 'balcao')").run();
+  assert.equal((await req("POST", "/api/auth/slug", { slug: "so-pedidos" }, atacante.auth)).status, 409);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM pedidos WHERE tenant_id = 'so-pedidos'").get() as { n: number }).n, 1);
+});
+
+test("B1: cadastro com o nome de um bar órfão não herda o segredo nem os dados", async () => {
+  const { req, sqlite } = setup();
+  plantarOrfao(sqlite, "bar-antigo");
+  const antes = contarDoOrfao(sqlite, "bar-antigo");
+  const novo = await criarBar(req, "Bar Antigo");
+  assert.notEqual(novo.tenant, "bar-antigo");
+  assert.deepEqual(contarDoOrfao(sqlite, "bar-antigo"), antes);
+  // O token do cadastro não abre o bar antigo.
+  const cruzado = await req("GET", "/api/owner/clientes", undefined, { authorization: novo.auth.authorization, "x-facin-tenant": "bar-antigo" });
+  assert.equal(cruzado.status, 401);
+  const clientes = await req("GET", "/api/owner/clientes", undefined, novo.auth);
+  assert.ok(!JSON.stringify(clientes.body).includes("Cliente Antiga"));
+  // Bar antigo só com dados (sem owner_auth, do modo piloto aberto): também em uso.
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES ('bar-velho', 'Freguesa Antiga', '(81) 93333-1111')").run();
+  const outro = await criarBar(req, "Bar Velho");
+  assert.notEqual(outro.tenant, "bar-velho");
+  const delas = await req("GET", "/api/owner/clientes", undefined, outro.auth);
+  assert.ok(!JSON.stringify(delas.body).includes("Freguesa Antiga"), "cadastro herdou os clientes do bar antigo");
+});
+
+test("cadastro: dois ao mesmo tempo com o mesmo e-mail, só um entra", async () => {
+  const { req, sqlite } = setup();
+  const r = await Promise.all([1, 2].map((i) => req("POST", "/api/auth/cadastro",
+    { email: "mesma@bar.com", senha: `senha-${i}23`, nome_bar: `Bar Corrida ${i}` }, { "cf-connecting-ip": `198.18.0.${i}` })));
+  assert.deepEqual(r.map((x) => x.status).sort(), [201, 409]);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM tenant_contas WHERE email = 'mesma@bar.com'").get() as { n: number }).n, 1);
+});
+
+test("limite: 30 PINs errados em paralelo, no máximo 5 passam do limite", async () => {
+  const { req } = setup();
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const r = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", "/api/owner/login", { pin: String(1000 + i) }, { "cf-connecting-ip": `203.0.113.${i + 1}` })));
+  const naoBarrados = r.filter((x) => x.status !== 429).length;
+  assert.ok(naoBarrados <= 5, `${naoBarrados} tentativas passaram`);
+});
+
+function googleFalso(t: { after: (fn: () => void) => void }, sub: string, email: string) {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "https://accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), email, sub, name: "Pessoa",
+  }), { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+}
+
+test("google: e-mail com conta de senha e sem Google dá 409, não entra nem liga", async (t) => {
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  // Alguém cadastrou antes com o e-mail da dona (o cadastro não confirma o e-mail).
+  const preCadastro = await criarBar(req, "Bar Plantado");
+  googleFalso(t, "sub-da-dona", preCadastro.email);
+  const r = await req("POST", "/api/auth/google", { id_token: "token-google" });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.token, undefined);
+  const conta = sqlite.prepare("SELECT google_sub FROM tenant_contas WHERE email = ?").get(preCadastro.email) as { google_sub: string };
+  assert.equal(conta.google_sub, "");
+});
+
+test("google: conta achada pelo sub; primeira entrada cria o bar", async (t) => {
+  const { req } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  googleFalso(t, "sub-novo", "nova@gmail.com");
+  const primeira = await req("POST", "/api/auth/google", { id_token: "x", nome_bar: "Bar Google" }, { "cf-connecting-ip": "198.18.1.1" });
+  assert.equal(primeira.status, 201, JSON.stringify(primeira.body));
+  const segunda = await req("POST", "/api/auth/google", { id_token: "x" });
+  assert.equal(segunda.status, 200);
+  assert.equal(segunda.body.tenant, primeira.body.tenant);
+});
+
+test("recuperar: senha nova derruba os tokens antigos", async () => {
+  const { req } = setup();
+  const loja = await criarBar(req, "Bar Token");
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "8642" }, loja.auth)).status, 200);
+  const r = await req("POST", "/api/auth/recuperar", { email: loja.email, pin: "8642", senha: "nova1234" });
+  assert.equal(r.status, 200);
+  assert.equal((await req("GET", "/api/owner/resumo", undefined, loja.auth)).status, 401, "token antigo ainda vale");
+  const novo = { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": loja.tenant };
+  assert.equal((await req("GET", "/api/owner/resumo", undefined, novo)).status, 200);
+});
+
+test("pin: trocar pede o PIN atual ou a senha; derruba tokens antigos", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBar(req, "Bar Pin");
+  // PIN plantado pelo setup aberto antigo: a dona não o conhece.
+  sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run("hash-que-ninguem-sabe", loja.tenant);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "1111" }, loja.auth)).status, 409);
+  const semNada = await req("POST", "/api/owner/pin", { pin_novo: "1111" }, loja.auth);
+  assert.equal(semNada.status, 401);
+  const pinErrado = await req("POST", "/api/owner/pin", { pin_atual: "0000", pin_novo: "1111" }, loja.auth);
+  assert.equal(pinErrado.status, 401);
+  const semToken = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "1111" }, { "x-facin-tenant": loja.tenant });
+  assert.equal(semToken.status, 401);
+  const comSenha = await req("POST", "/api/owner/pin", { senha_atual: "senha123", pin_novo: "1111" }, loja.auth);
+  assert.equal(comSenha.status, 200, JSON.stringify(comSenha.body));
+  assert.equal((await req("GET", "/api/owner/resumo", undefined, loja.auth)).status, 401, "token antigo ainda vale");
+  const novo = { authorization: `Bearer ${comSenha.body.token}`, "x-facin-tenant": loja.tenant };
+  const comPin = await req("POST", "/api/owner/pin", { pin_atual: "1111", pin_novo: "2222" }, novo);
+  assert.equal(comPin.status, 200);
+  const login = await req("POST", "/api/owner/login", { pin: "2222" }, { "x-facin-tenant": loja.tenant });
+  assert.equal(login.status, 200);
+});
+
+test("público: bar que não existe dá 404 e não grava nada", async () => {
+  const { req, sqlite } = setup();
+  const pedido = await req("POST", "/api/public/pedidos?tenant=bar-do-ze", {
+    nome: "Plantado Pelo Atacante", telefone: "(81) 91111-2222", tipo: "retirada", itens: [{ produto_id: 1, quantidade: 1 }],
+  });
+  assert.equal(pedido.status, 404);
+  for (const rota of ["loja", "cardapio", "mesas", "meus-pedidos"]) {
+    assert.equal((await req("GET", `/api/public/${rota}?tenant=bar-do-ze`)).status, 404, rota);
+  }
+  for (const tabela of ["clientes", "tenant_plano", "pedidos"]) {
+    const n = (sqlite.prepare(`SELECT COUNT(*) as n FROM ${tabela} WHERE tenant_id = 'bar-do-ze'`).get() as { n: number }).n;
+    assert.equal(n, 0, `${tabela} ganhou linha de bar que não existe`);
+  }
+  // O bar que nasce nesse endereço não herda cliente nenhum.
+  const nasce = await criarBar(req, "Bar do Ze");
+  assert.equal(nasce.tenant, "bar-do-ze");
+  const clientes = await req("GET", "/api/owner/clientes", undefined, nasce.auth);
+  assert.ok(!JSON.stringify(clientes.body).includes("Plantado"));
+});
+
+test("público: pedido tem limite por IP, teto de itens e não troca o nome do cliente", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBar(req, "Bar Cheio");
+  const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number };
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Maria Real', '(81) 97777-6666')").run(loja.tenant);
+  const url = `/api/public/pedidos?tenant=${loja.tenant}`;
+  const pedido = (over: Record<string, unknown> = {}) => ({
+    nome: "Zé Ninguém", telefone: "(81) 97777-6666", tipo: "retirada",
+    itens: [{ produto_id: produto.id, quantidade: 1 }], observacoes: "x".repeat(5000), ...over,
+  });
+  const ip = { "cf-connecting-ip": "192.0.2.77" };
+  const muito = await req("POST", url, pedido({ itens: [{ produto_id: produto.id, quantidade: 21 }] }), ip);
+  assert.equal(muito.status, 400);
+  const linhas = await req("POST", url, pedido({ itens: Array.from({ length: 21 }, () => ({ produto_id: produto.id, quantidade: 1 })) }), ip);
+  assert.equal(linhas.status, 400);
+  const ok = await req("POST", url, pedido(), ip);
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  const nome = sqlite.prepare("SELECT name FROM clientes WHERE tenant_id = ? AND phone = '(81) 97777-6666'").get(loja.tenant) as { name: string };
+  assert.equal(nome.name, "Maria Real", "o pedido público trocou o nome do cliente");
+  const obs = sqlite.prepare("SELECT observacoes FROM pedidos WHERE tenant_id = ? ORDER BY id DESC LIMIT 1").get(loja.tenant) as { observacoes: string };
+  assert.ok(obs.observacoes.length <= 300);
+  assert.equal(ok.body.pedido.cliente_id, undefined);
+  // Contando os 3 acima, o 11º pedido do mesmo IP na hora é barrado.
+  const resto = [];
+  for (let i = 0; i < 7; i++) resto.push((await req("POST", url, pedido(), ip)).status);
+  assert.ok(resto.every((s) => s === 201), resto.join(","));
+  assert.equal((await req("POST", url, pedido(), ip)).status, 429);
+  // Outro IP segue pedindo (sem trava de bar inteiro por fora).
+  assert.equal((await req("POST", url, pedido(), { "cf-connecting-ip": "192.0.2.78" })).status, 201);
+});
+
+test("público: rajada paralela de pedidos não passa do limite", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBar(req, "Bar Rajada");
+  const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number };
+  const r = await Promise.all(Array.from({ length: 30 }, () => req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, {
+    nome: "Rajada", telefone: "(81) 92222-3333", tipo: "retirada", itens: [{ produto_id: produto.id, quantidade: 1 }],
+  }, { "cf-connecting-ip": "192.0.2.90" })));
+  assert.ok(r.filter((x) => x.status === 201).length <= 10);
+});
+
+test("público: consulta de pedido tem limite por IP", async () => {
+  const { req } = setup();
+  const loja = await criarBar(req, "Bar Consulta");
+  const ip = { "cf-connecting-ip": "192.0.2.120" };
+  for (let i = 0; i < 10; i++) {
+    const r = await req("GET", `/api/public/meus-pedidos?tenant=${loja.tenant}&identificador=PED-${i}&telefone=(81) 98888-7777`, undefined, ip);
+    assert.equal(r.status, 200);
+  }
+  const bloqueado = await req("GET", `/api/public/meus-pedidos?tenant=${loja.tenant}&identificador=PED-99&telefone=(81) 98888-7777`, undefined, ip);
+  assert.equal(bloqueado.status, 429);
+});
+
+test("público: com o grátis bloqueado, retirada também para (teto não é burlado)", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBar(req, "Bar Teto");
+  const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? AND stock >= 100 LIMIT 1").get(loja.tenant) as { id: number };
+  const mes = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
+  sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, fechamentos) VALUES (?, ?, 10000)").run(loja.tenant, mes);
+  sqlite.prepare("INSERT OR REPLACE INTO tenant_plano (tenant_id, plano, origem, carencia_mes, carencia_ate) VALUES (?, 'gratis', '', ?, '2000-01-01T00:00:00.000Z')").run(loja.tenant, mes);
+  const r = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, {
+    nome: "Retira", telefone: "(81) 92222-4444", tipo: "retirada", itens: [{ produto_id: produto.id, quantidade: 1 }],
+  });
+  assert.equal(r.status, 403);
+});
+
+test("produtos: preço, custo e estoque negativos ou não numéricos são recusados", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarBar(req, "Bar Preco");
+  const produto = sqlite.prepare("SELECT id FROM produtos WHERE tenant_id = ? LIMIT 1").get(loja.tenant) as { id: number };
+  for (const corpo of [{ price: -1 }, { stock: -5 }, { price: "abc" }, { stock: 1.5 }, { price: 1e12 }]) {
+    assert.equal((await req("PUT", `/api/owner/produtos/${produto.id}`, corpo, loja.auth)).status, 400, JSON.stringify(corpo));
+  }
+  assert.equal((await req("POST", "/api/owner/produtos", { name: "Ruim", price: 10, cost: -3 }, loja.auth)).status, 400);
+  assert.equal((await req("PUT", `/api/owner/produtos/${produto.id}`, { price: 15, stock: 7 }, loja.auth)).status, 200);
 });
